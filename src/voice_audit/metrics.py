@@ -9,10 +9,13 @@ or not. Precision is ``None`` (not 0 or 1) when a policy was never flagged:
 an undefined ratio is reported as undefined rather than flattered.
 """
 
+import importlib
 import statistics
+import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from types import ModuleType
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict
@@ -104,10 +107,43 @@ class RunSummary(BaseModel):
     throughput_calls_per_s: float
     service_latency: LatencyStats
     end_to_end_latency: LatencyStats
+    peak_rss_mb: float | None
+    peak_worker_rss_mb: float | None
     environment: dict[str, str]
     evaluation: Evaluation | None
     error_samples: tuple[str, ...]
     violation_samples: tuple[ViolationSample, ...]
+
+
+def load_resource_module() -> ModuleType | None:
+    """The POSIX ``resource`` module, or ``None`` where it does not exist (Windows)."""
+    try:
+        return importlib.import_module("resource")
+    except ImportError:
+        return None
+
+
+_RESOURCE: ModuleType | None = load_resource_module()
+
+
+def peak_rss_mb() -> tuple[float | None, float | None]:
+    """Peak resident memory (MiB) of this process and of its largest child.
+
+    Uses ``getrusage``: ``ru_maxrss`` is KiB on Linux and bytes on macOS. The
+    child figure covers worker processes that have exited (pool shut down),
+    and is ``None`` when there were none. Both are ``None`` on Windows.
+
+    The worker figure is an upper bound: Linux workers are forked, and a
+    forked child's RSS includes the pages it still shares with the parent.
+    ``ru_maxrss`` never decreases within a process, so benchmark each
+    configuration in its own process (see ``scripts/bench.sh``).
+    """
+    if _RESOURCE is None:
+        return None, None
+    divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
+    own = float(_RESOURCE.getrusage(_RESOURCE.RUSAGE_SELF).ru_maxrss) / divisor
+    child_raw = float(_RESOURCE.getrusage(_RESOURCE.RUSAGE_CHILDREN).ru_maxrss)
+    return own, (child_raw / divisor if child_raw else None)
 
 
 def latency_stats(values_ns: Sequence[int]) -> LatencyStats:
@@ -281,7 +317,10 @@ class RunCollector:
         policy_digest: str,
     ) -> RunSummary:
         """Freeze into a :class:`RunSummary`, stamped with what produced it."""
+        own_rss, worker_rss = peak_rss_mb()
         return RunSummary(
+            peak_rss_mb=own_rss,
+            peak_worker_rss_mb=worker_rss,
             tool_version=__version__,
             policy_digest=policy_digest,
             policy_count=len(self.severities),

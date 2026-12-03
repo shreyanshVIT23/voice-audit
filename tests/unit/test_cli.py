@@ -181,6 +181,47 @@ class TestCompile:
         assert "unknown policy id" in err
 
 
+class TestCompare:
+    def test_table_from_summaries(self, dataset: Path, tmp_path: Path) -> None:
+        base = [
+            "audit",
+            "-i",
+            str(dataset / "calls.jsonl"),
+            "--policies",
+            str(POLICIES),
+        ]
+        run(
+            *base,
+            "--labels",
+            str(dataset / "labels.jsonl"),
+            "--out",
+            str(tmp_path / "w1"),
+            "--workers",
+            "1",
+        )
+        run(*base, "--out", str(tmp_path / "w2"), "--workers", "2")
+        code, stdout, _ = run(
+            "compare",
+            str(tmp_path / "w1" / "summary.json"),
+            str(tmp_path / "w2" / "summary.json"),
+        )
+        assert code == EXIT_OK
+        header, rule, first, second = stdout.strip().splitlines()
+        assert header.startswith("| run | calls | workers |")
+        assert rule.count("---") == header.count("|") - 1
+        assert first.startswith("| w1 | 40 | 1 |")
+        assert second.startswith("| w2 | 40 | 2 |")
+        assert second.endswith("| n/a |")  # no labels, no F1
+
+    def test_unreadable_summary(self, tmp_path: Path) -> None:
+        bad = tmp_path / "x" / "summary.json"
+        bad.parent.mkdir()
+        bad.write_text("{}", encoding="utf-8")
+        code, _, err = run("compare", str(bad), str(tmp_path / "missing.json"))
+        assert code == EXIT_USAGE
+        assert "summary.json" in err
+
+
 def test_schema_command() -> None:
     code, stdout, _ = run("schema")
     assert code == EXIT_OK

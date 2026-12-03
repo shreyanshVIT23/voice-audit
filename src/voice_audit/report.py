@@ -6,6 +6,7 @@ ids and evidence come from untrusted transcripts) and ``StrictUndefined`` (a
 missing variable is a bug and fails loudly, rather than rendering as blank).
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 
@@ -93,6 +94,33 @@ def render_text(summary: RunSummary) -> str:
         f"environment: python {env.get('python')} on {env.get('os')}, "
         f"{env.get('available_cpus')} available CPU(s)",
     ]
+    return "\n".join(lines)
+
+
+def _mb(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:,.0f}"
+
+
+def render_comparison(runs: Sequence[tuple[str, RunSummary]]) -> str:
+    """A Markdown table comparing benchmark runs (one ``summary.json`` each)."""
+    header = (
+        "| run | calls | workers | wall s | calls/s | service p50 ms "
+        "| service p99 ms | e2e p99 ms "
+        "| peak RSS MiB (main / worker, shared incl.) | F1 |"
+    )
+    lines = [header, "|---" * (header.count("|") - 1) + "|"]
+    for name, summary in runs:
+        f1 = summary.evaluation.micro.f1 if summary.evaluation else None
+        lines.append(
+            f"| {name} | {summary.calls_audited:,} "
+            f"| {summary.environment.get('workers', '?')} "
+            f"| {summary.wall_seconds:.2f} | {summary.throughput_calls_per_s:,.0f} "
+            f"| {summary.service_latency.p50_ms:.3f} "
+            f"| {summary.service_latency.p99_ms:.3f} "
+            f"| {summary.end_to_end_latency.p99_ms:.1f} "
+            f"| {_mb(summary.peak_rss_mb)} / {_mb(summary.peak_worker_rss_mb)} "
+            f"| {_ratio(f1).strip()} |"
+        )
     return "\n".join(lines)
 
 

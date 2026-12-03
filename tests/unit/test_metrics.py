@@ -1,10 +1,11 @@
 from datetime import UTC, datetime
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from voice_audit import __version__
+from voice_audit import __version__, metrics
 from voice_audit.ingest import RecordError
 from voice_audit.metrics import (
     MAX_ERROR_SAMPLES,
@@ -12,7 +13,9 @@ from voice_audit.metrics import (
     Evaluator,
     RunCollector,
     latency_stats,
+    load_resource_module,
     make_score,
+    peak_rss_mb,
 )
 from voice_audit.models import AuditResult, GroundTruth, Severity, Violation
 from voice_audit.runner import Audited
@@ -137,6 +140,51 @@ class TestEvaluator:
         micro = evaluator.evaluation().micro
         assert micro.tp + micro.fn == sum(len(e) for e, _ in rows)
         assert micro.tp + micro.fp == sum(len(p) for _, p in rows)
+
+
+class TestPeakRss:
+    def fake_resource(self, own: int, children: int) -> SimpleNamespace:
+        usage = {0: own, -1: children}
+        return SimpleNamespace(
+            RUSAGE_SELF=0,
+            RUSAGE_CHILDREN=-1,
+            getrusage=lambda who: SimpleNamespace(ru_maxrss=usage[who]),
+        )
+
+    def test_unavailable_on_windows(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(metrics, "_RESOURCE", None)
+        assert peak_rss_mb() == (None, None)
+
+    def test_linux_units_are_kib(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(metrics, "_RESOURCE", self.fake_resource(2048, 0))
+        monkeypatch.setattr(metrics.sys, "platform", "linux")
+        assert peak_rss_mb() == (2.0, None)  # no children -> None
+
+    def test_macos_units_are_bytes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mib = 1024 * 1024
+        monkeypatch.setattr(metrics, "_RESOURCE", self.fake_resource(3 * mib, mib))
+        monkeypatch.setattr(metrics.sys, "platform", "darwin")
+        assert peak_rss_mb() == (3.0, 1.0)
+
+    def test_summary_carries_peak_rss(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(metrics, "peak_rss_mb", lambda: (12.0, 7.0))
+        summary = RunCollector(SEVERITIES).summary(1.0, {}, policy_digest=DIGEST)
+        assert (summary.peak_rss_mb, summary.peak_worker_rss_mb) == (12.0, 7.0)
+
+    @pytest.mark.parametrize("available", [True, False])
+    def test_load_resource_module(
+        self, monkeypatch: pytest.MonkeyPatch, *, available: bool
+    ) -> None:
+        sentinel = ModuleType("resource")
+
+        def fake_import(name: str) -> ModuleType:
+            assert name == "resource"
+            if not available:
+                raise ImportError(name)
+            return sentinel
+
+        monkeypatch.setattr(metrics.importlib, "import_module", fake_import)
+        assert load_resource_module() is (sentinel if available else None)
 
 
 class TestRunCollector:

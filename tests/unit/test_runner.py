@@ -53,6 +53,17 @@ class TestCpuDetection:
         assert env["workers"] == "3"
         assert {"python", "os", "logical_cpus", "available_cpus"} <= env.keys()
 
+    def test_environment_starts_no_child_process(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # These two run `uname -p` on Linux, which would pollute RUSAGE_CHILDREN.
+        def forbidden() -> str:
+            raise AssertionError("spawns a subprocess on Linux")
+
+        monkeypatch.setattr(runner.platform, "platform", forbidden)
+        monkeypatch.setattr(runner.platform, "processor", forbidden)
+        assert describe_environment(1)["os"]
+
 
 class TestValidation:
     @pytest.mark.parametrize(

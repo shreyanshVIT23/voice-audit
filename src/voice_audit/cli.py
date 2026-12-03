@@ -1,4 +1,4 @@
-"""Command-line interface: ``voice-audit generate|compile|audit|demo|schema``.
+"""CLI: ``voice-audit generate|compile|audit|demo|compare|schema``.
 
 Exit codes: 0 success, 1 a violation at or above ``--fail-on`` was found,
 2 unusable input (bad path, invalid policy file, invalid labels, or not a
@@ -34,7 +34,7 @@ from voice_audit.policies import (
     load_policies,
     policy_digest,
 )
-from voice_audit.report import render_html, render_text
+from voice_audit.report import render_comparison, render_html, render_text
 from voice_audit.runner import (
     DEFAULT_CHUNKSIZE,
     Audited,
@@ -227,6 +227,26 @@ def run_audit(  # noqa: PLR0913 - mirrors the CLI options one to one
         )
         return EXIT_USAGE
     return EXIT_VIOLATIONS if _breaches(summary, fail_on) else EXIT_OK
+
+
+@app.command("compare")
+def compare_command(
+    summaries: Annotated[
+        list[Path], typer.Argument(help="summary.json files from audit runs.")
+    ],
+) -> None:
+    """Print a Markdown table comparing runs (e.g. one per worker count).
+
+    Each run is named after the directory holding its summary.json.
+    """
+    runs: list[tuple[str, RunSummary]] = []
+    for path in summaries:
+        try:
+            summary = RunSummary.model_validate_json(path.read_bytes())
+        except (OSError, ValueError) as exc:  # ValidationError is a ValueError
+            raise _fail(f"{path}: {exc}") from exc
+        runs.append((path.parent.name, summary))
+    typer.echo(render_comparison(runs))
 
 
 @app.command("schema")

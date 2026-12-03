@@ -73,13 +73,17 @@ def default_workers() -> int:
 
 
 def describe_environment(workers: int) -> dict[str, str]:
-    """Environment parameters to publish next to every benchmark."""
+    """Environment parameters to publish next to every benchmark.
+
+    Avoids ``platform.platform()`` and ``platform.processor()``: on Linux they
+    run ``uname -p`` in a child process, and that fork would be counted as
+    a "worker" in the peak-memory figures (``RUSAGE_CHILDREN``).
+    """
     return {
         "python": sys.version.split()[0],
         "implementation": platform.python_implementation(),
-        "os": platform.platform(),
+        "os": f"{platform.system()} {platform.release()}",
         "machine": platform.machine(),
-        "processor": platform.processor() or "unknown",
         "logical_cpus": str(os.cpu_count()),
         "available_cpus": str(available_cpus()),
         "workers": str(workers),
