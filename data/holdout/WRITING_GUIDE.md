@@ -6,7 +6,7 @@ To keep that honest:
 1. **Don't** open `policies/default.yaml`, `data/dev/` or `data/holdout/src/claude.yaml` before writing.
 2. Write calls the way a real voice agent and a real customer would talk: Hinglish, rambling, STT mistakes, polite refusals, tricky near-misses.
 3. Label each call by **what a compliance reviewer would flag**, using only the list below. Don't label by what you think the tool will catch.
-4. Never edit a held-out call after seeing the tool's result on it. If a label was genuinely wrong, fix it and record why in `.claude/notes/holdout-results.md`.
+4. Never edit a held-out call after seeing the tool's result on it. If a label was genuinely wrong, fix it and record why in the commit message.
 
 ## The policies (descriptions only)
 

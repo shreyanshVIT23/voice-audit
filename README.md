@@ -267,6 +267,7 @@ or `make test` and `make lint`.
 
 ```
 ├── .github/workflows/ci.yml  CI: lint, types, tests, Docker demo, bench smoke
+├── AI_AUDIT_LOG.md       AI-assistance audit log (flawed AI output, diagnosis, fix)
 ├── Dockerfile            multi-stage, uv, digest-pinned base images, non-root
 ├── Makefile              run / bench / build / test / lint
 ├── pyproject.toml        deps + ruff, mypy (strict), pytest, coverage config

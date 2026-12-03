@@ -1,7 +1,9 @@
 # Lint, type-check and test on a clean Linux machine, then prove the
 # one-command Docker run works and keep its report as a downloadable artifact.
 # Actions are pinned to full commit SHAs (GitHub security hardening guide);
-# the tag is in the trailing comment. See .claude/notes/docs/ci.md.
+# the tag is in the trailing comment. Sources: uv's GitHub Actions guide
+# (docs.astral.sh/uv/guides/integration/github) and GitHub's "Security
+# hardening for GitHub Actions" (pin full SHAs, read-only GITHUB_TOKEN).
 name: CI
 
 on:
