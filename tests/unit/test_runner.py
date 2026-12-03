@@ -4,7 +4,7 @@ import pytest
 
 from voice_audit import runner
 from voice_audit.generator import GeneratorConfig, generate
-from voice_audit.ingest import RecordError
+from voice_audit.ingest import RawRecord, RecordError
 from voice_audit.models import Call
 from voice_audit.policies import PolicySet
 from voice_audit.runner import (
@@ -123,6 +123,26 @@ class TestPool:
         assert results_only(pooled) == results_only(reference)
         audited = [o for o in pooled if isinstance(o, Audited)]
         assert all(o.end_to_end_ns >= o.service_ns > 0 for o in audited)
+
+    def test_raw_lines_parsed_in_workers(self, default_policies: PolicySet) -> None:
+        records = sample(60)
+        raw = [
+            r
+            if isinstance(r, RecordError)
+            else RawRecord("in.jsonl", i, r.model_dump_json().encode())
+            for i, r in enumerate(records, start=1)
+        ]
+        raw.append(RawRecord("in.jsonl", 99, b'{"call_id": 1}'))
+        reference = results_only(list(audit_stream(records, default_policies)))
+        for workers in (1, 2):
+            outcomes = list(
+                audit_stream(raw, default_policies, workers=workers, chunksize=7)
+            )
+            *audited, invalid = results_only(outcomes)
+            assert audited == reference
+            assert isinstance(invalid, RecordError)
+            assert (invalid.source, invalid.line) == ("in.jsonl", 99)
+            assert "call_id" in invalid.error
 
     def test_bounded_in_flight(self, default_policies: PolicySet) -> None:
         consumed = 0

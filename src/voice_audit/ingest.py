@@ -33,6 +33,19 @@ class RecordError:
     error: str
 
 
+@dataclass(frozen=True, slots=True)
+class RawRecord:
+    """One unparsed JSON line and where it came from.
+
+    Lets the parent process stream bytes to workers, which parse and validate
+    in parallel; pickling bytes is far cheaper than pickling a model.
+    """
+
+    source: str
+    line: int
+    data: bytes
+
+
 def jsonl_files(path: Path) -> list[Path]:
     """``path`` itself, or every ``*.jsonl`` file in it (sorted, deterministic)."""
     if path.is_file():
@@ -60,10 +73,10 @@ def summarize_validation_error(exc: ValidationError) -> str:
     return f"{location}: {first['msg']}{suffix}"
 
 
-def parse_lines[ModelT: BaseModel](
-    lines: Iterable[bytes], model: type[ModelT], source: str
-) -> Iterator[ModelT | RecordError]:
-    """Validate JSON lines into ``model``; blank lines are skipped.
+def iter_raw_lines(
+    lines: Iterable[bytes], source: str
+) -> Iterator[RawRecord | RecordError]:
+    """Number non-blank lines without parsing them; oversized lines are errors.
 
     Works on any byte-line iterable (a file, ``sys.stdin.buffer``, a socket
     reader), so the same code serves batch files and live streams.
@@ -76,18 +89,38 @@ def parse_lines[ModelT: BaseModel](
                 source, line_number, f"record exceeds {MAX_RECORD_BYTES} bytes"
             )
             continue
-        try:
-            yield model.model_validate_json(raw)
-        except ValidationError as exc:
-            yield RecordError(source, line_number, summarize_validation_error(exc))
+        yield RawRecord(source, line_number, raw)
+
+
+def parse_record[ModelT: BaseModel](
+    raw: RawRecord, model: type[ModelT]
+) -> ModelT | RecordError:
+    """Validate one raw line into ``model``, or describe why it is invalid."""
+    try:
+        return model.model_validate_json(raw.data)
+    except ValidationError as exc:
+        return RecordError(raw.source, raw.line, summarize_validation_error(exc))
+
+
+def parse_lines[ModelT: BaseModel](
+    lines: Iterable[bytes], model: type[ModelT], source: str
+) -> Iterator[ModelT | RecordError]:
+    """Validate JSON lines into ``model``; blank lines are skipped."""
+    for record in iter_raw_lines(lines, source):
+        yield record if isinstance(record, RecordError) else parse_record(record, model)
+
+
+def _raw_records(path: Path) -> Iterator[RawRecord | RecordError]:
+    for file in jsonl_files(path):
+        with file.open("rb") as stream:
+            yield from iter_raw_lines(stream, str(file))
 
 
 def _read_records[ModelT: BaseModel](
     path: Path, model: type[ModelT]
 ) -> Iterator[ModelT | RecordError]:
-    for file in jsonl_files(path):
-        with file.open("rb") as stream:
-            yield from parse_lines(stream, model, str(file))
+    for record in _raw_records(path):
+        yield record if isinstance(record, RecordError) else parse_record(record, model)
 
 
 def read_calls(path: Path) -> Iterator[Call | RecordError]:
@@ -95,11 +128,23 @@ def read_calls(path: Path) -> Iterator[Call | RecordError]:
     return _read_records(path, Call)
 
 
+def read_raw_calls(path: Path) -> Iterator[RawRecord | RecordError]:
+    """Like :func:`read_calls`, but leave parsing to whoever audits the line."""
+    return _raw_records(path)
+
+
 def read_call_stream(
     stream: BinaryIO, source: str = "<stdin>"
 ) -> Iterator[Call | RecordError]:
     """Stream calls from an open binary stream, record by record."""
     return parse_lines(stream, Call, source)
+
+
+def read_raw_stream(
+    stream: BinaryIO, source: str = "<stdin>"
+) -> Iterator[RawRecord | RecordError]:
+    """Like :func:`read_call_stream`, but leave parsing to the auditor."""
+    return iter_raw_lines(stream, source)
 
 
 def read_ground_truth(path: Path) -> dict[str, GroundTruth]:

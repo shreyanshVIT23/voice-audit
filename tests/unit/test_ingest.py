@@ -8,11 +8,15 @@ from pydantic import ValidationError
 from voice_audit import ingest
 from voice_audit.ingest import (
     IngestError,
+    RawRecord,
     RecordError,
     jsonl_files,
+    parse_record,
     read_call_stream,
     read_calls,
     read_ground_truth,
+    read_raw_calls,
+    read_raw_stream,
     summarize_validation_error,
     write_jsonl,
     write_jsonl_stream,
@@ -148,6 +152,32 @@ class TestSummarizeValidationError:
         assert summarize_validation_error(caught.value).startswith("<record>:")
 
 
+class TestRawRecords:
+    def test_parse_record(self) -> None:
+        good = RawRecord("f", 1, call("a").model_dump_json().encode())
+        assert parse_record(good, Call) == call("a")
+        for data, message in [(b"{oops", "Invalid JSON"), (b"{}", "call_id")]:
+            error = parse_record(RawRecord("f", 7, data), Call)
+            assert isinstance(error, RecordError)
+            assert (error.source, error.line) == ("f", 7)
+            assert message in error.error
+
+    def test_read_raw_calls_matches_read_calls(self, tmp_path: Path) -> None:
+        path = tmp_path / "c.jsonl"
+        path.write_text(
+            call("a").model_dump_json()
+            + "\n\nnot json\n"
+            + call("b").model_dump_json(),
+            encoding="utf-8",
+        )
+        parsed = [
+            r if isinstance(r, RecordError) else parse_record(r, Call)
+            for r in read_raw_calls(path)
+        ]
+        assert parsed == list(read_calls(path))
+        assert [r.line for r in read_raw_calls(path)] == [1, 3, 4]
+
+
 class TestStreams:
     def test_read_call_stream(self) -> None:
         payload = (call("a").model_dump_json() + "\n\n{oops\n").encode()
@@ -156,6 +186,16 @@ class TestStreams:
         assert isinstance(records[1], RecordError)
         assert records[1].source == "pipe"
         assert records[1].line == 3
+
+    def test_read_raw_stream_defers_parsing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ingest, "MAX_RECORD_BYTES", 20)
+        payload = b"{oops}\n\n" + b"x" * 30 + b"\n"
+        first, second = read_raw_stream(io.BytesIO(payload), source="pipe")
+        assert first == RawRecord("pipe", 1, b"{oops}\n")  # not parsed yet
+        assert isinstance(second, RecordError)
+        assert (second.line, second.error) == (3, "record exceeds 20 bytes")
 
     def test_write_stream_flushes_each_record(self) -> None:
         class CountingBuffer(io.StringIO):

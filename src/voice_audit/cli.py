@@ -18,11 +18,12 @@ import typer
 from voice_audit.generator import GeneratorConfig, generate
 from voice_audit.ingest import (
     IngestError,
+    RawRecord,
     RecordError,
     jsonl_files,
-    read_call_stream,
-    read_calls,
     read_ground_truth,
+    read_raw_calls,
+    read_raw_stream,
     write_jsonl,
     write_jsonl_stream,
 )
@@ -148,15 +149,16 @@ def _load_labels(path: Path | None) -> dict[str, GroundTruth] | None:
         raise _fail(str(exc)) from exc
 
 
-def _records(source: str) -> Iterator[Call | RecordError]:
+def _records(source: str) -> Iterator[RawRecord | RecordError]:
+    """Raw lines: the runner parses them in the workers, in parallel."""
     if source == STDIO:
-        return read_call_stream(typer.get_binary_stream("stdin"))
+        return read_raw_stream(typer.get_binary_stream("stdin"))
     path = Path(source)
     try:
         jsonl_files(path)  # fail fast, before any worker starts
     except IngestError as exc:
         raise _fail(str(exc)) from exc
-    return read_calls(path)
+    return read_raw_calls(path)
 
 
 def _breaches(summary: RunSummary, fail_on: FailOn) -> bool:

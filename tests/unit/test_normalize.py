@@ -1,12 +1,36 @@
+import unicodedata
+
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from voice_audit import normalize
 from voice_audit.normalize import (
+    _normalize_once,
     normalize_text,
     spoken_digits_to_numbers,
     to_ascii_digits,
 )
+
+
+def reference_normalize_once(text: str) -> str:
+    """The pass as written before the ASCII fast path (kept as an oracle)."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = text.translate(normalize._TRANSLATION)
+    text = unicodedata.normalize("NFKC", text)
+    text = to_ascii_digits(text)
+    text = spoken_digits_to_numbers(text)
+    return normalize._WHITESPACE.sub(" ", text).strip()
+
+
+class TestAsciiFastPath:
+    @given(st.text())
+    @example("Your OTP is nine eight double five")  # ASCII: fast path
+    @example("y\N{CYRILLIC SMALL LETTER O}ur \N{FULLWIDTH DIGIT NINE}tp")  # slow path
+    @example("\N{KELVIN SIGN}")  # non-ASCII that casefolds to ASCII "k"
+    def test_matches_reference(self, text: str) -> None:
+        assert _normalize_once(text) == reference_normalize_once(text)
+
 
 E_ACUTE = "\N{LATIN SMALL LETTER E WITH ACUTE}"
 

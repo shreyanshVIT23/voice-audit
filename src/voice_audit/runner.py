@@ -30,7 +30,7 @@ from itertools import batched
 from typing import Final
 
 from voice_audit.engine import AuditEngine
-from voice_audit.ingest import RecordError
+from voice_audit.ingest import RawRecord, RecordError, parse_record
 from voice_audit.models import AuditResult, Call
 from voice_audit.policies import PolicySet
 
@@ -48,6 +48,8 @@ class Audited:
 
 
 Outcome = Audited | RecordError
+#: What the runner accepts: parsed calls, raw lines (parsed in the worker), errors.
+AuditInput = Call | RawRecord | RecordError
 _WorkerOutcome = tuple[AuditResult, int] | RecordError
 
 #: Per-process engine, set by :func:`init_worker` (one per worker process).
@@ -95,11 +97,16 @@ def init_worker(policies: PolicySet) -> None:
     _STATE["engine"] = AuditEngine(policies)
 
 
-def audit_chunk(records: Sequence[Call | RecordError]) -> list[_WorkerOutcome]:
-    """Audit a chunk in a worker, timing each call; errors pass through."""
+def audit_chunk(records: Sequence[AuditInput]) -> list[_WorkerOutcome]:
+    """Audit a chunk in a worker, timing each call; errors pass through.
+
+    Raw lines are parsed here, in the worker, so parsing runs in parallel.
+    Service time covers only the engine, not parsing.
+    """
     engine = _STATE["engine"]
     outcomes: list[_WorkerOutcome] = []
-    for record in records:
+    for item in records:
+        record = parse_record(item, Call) if isinstance(item, RawRecord) else item
         if isinstance(record, RecordError):
             outcomes.append(record)
             continue
@@ -119,7 +126,7 @@ def _to_outcomes(raw: list[_WorkerOutcome], end_to_end_ns: int) -> Iterator[Outc
 
 
 def _audit_in_process(
-    records: Iterable[Call | RecordError], policies: PolicySet
+    records: Iterable[AuditInput], policies: PolicySet
 ) -> Iterator[Outcome]:
     init_worker(policies)
     for record in records:
@@ -129,7 +136,7 @@ def _audit_in_process(
 
 
 def _audit_in_pool(
-    records: Iterable[Call | RecordError],
+    records: Iterable[AuditInput],
     policies: PolicySet,
     workers: int,
     chunksize: int,
@@ -154,7 +161,7 @@ def _audit_in_pool(
 
 
 def audit_stream(
-    records: Iterable[Call | RecordError],
+    records: Iterable[AuditInput],
     policies: PolicySet,
     *,
     workers: int = 1,
