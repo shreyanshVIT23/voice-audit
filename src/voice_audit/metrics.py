@@ -17,6 +17,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
+from voice_audit import __version__
 from voice_audit.ingest import RecordError
 from voice_audit.models import AuditResult, GroundTruth, Severity
 from voice_audit.runner import Audited, Outcome
@@ -74,6 +75,9 @@ class RunSummary(BaseModel):
 
     model_config = _REPORT_CONFIG
 
+    tool_version: str
+    policy_digest: str
+    policy_count: int
     calls_audited: int
     record_errors: int
     duplicate_call_ids: int
@@ -240,9 +244,18 @@ class RunCollector:
         if self._evaluator is not None:
             self._evaluator.add(result)
 
-    def summary(self, wall_seconds: float, environment: dict[str, str]) -> RunSummary:
-        """Freeze into a :class:`RunSummary`."""
+    def summary(
+        self,
+        wall_seconds: float,
+        environment: dict[str, str],
+        *,
+        policy_digest: str,
+    ) -> RunSummary:
+        """Freeze into a :class:`RunSummary`, stamped with what produced it."""
         return RunSummary(
+            tool_version=__version__,
+            policy_digest=policy_digest,
+            policy_count=len(self.severities),
             calls_audited=self.audited,
             record_errors=self.errors,
             duplicate_call_ids=self.duplicates,

@@ -1,9 +1,11 @@
-"""Command-line interface: ``voice-audit generate | compile | audit | demo``.
+"""Command-line interface: ``voice-audit generate|compile|audit|demo|schema``.
 
 Exit codes: 0 success, 1 a violation at or above ``--fail-on`` was found,
-2 unusable input (bad path, invalid policy file, invalid labels).
+2 unusable input (bad path, invalid policy file, invalid labels, or not a
+single readable call).
 """
 
+import json
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -26,7 +28,12 @@ from voice_audit.ingest import (
 )
 from voice_audit.metrics import RunCollector, RunSummary
 from voice_audit.models import Call, GroundTruth, Severity
-from voice_audit.policies import PolicyLoadError, PolicySet, load_policies
+from voice_audit.policies import (
+    PolicyLoadError,
+    PolicySet,
+    load_policies,
+    policy_digest,
+)
 from voice_audit.report import render_text
 from voice_audit.runner import (
     DEFAULT_CHUNKSIZE,
@@ -198,14 +205,31 @@ def run_audit(  # noqa: PLR0913 - mirrors the CLI options one to one
             if isinstance(outcome, Audited):
                 write_jsonl_stream(sink, [outcome.result], flush=out == STDIO)
     summary = collector.summary(
-        time.perf_counter() - started, describe_environment(worker_count)
+        time.perf_counter() - started,
+        describe_environment(worker_count),
+        policy_digest=policy_digest(policies),
     )
     if out != STDIO:
         (Path(out) / SUMMARY_FILE).write_text(
             summary.model_dump_json(indent=2), encoding="utf-8"
         )
     typer.echo(render_text(summary), err=out == STDIO)
+    if summary.calls_audited == 0 and summary.record_errors > 0:
+        # Every record was rejected: almost certainly the wrong input format.
+        # Exiting 0 here would let a broken pipeline look like a clean audit.
+        typer.echo(
+            f"error: none of {summary.record_errors} record(s) could be read as a "
+            "call; run `voice-audit schema` to see the expected format",
+            err=True,
+        )
+        return EXIT_USAGE
     return EXIT_VIOLATIONS if _breaches(summary, fail_on) else EXIT_OK
+
+
+@app.command("schema")
+def schema_command() -> None:
+    """Print the JSON Schema of one input line (a call transcript)."""
+    typer.echo(json.dumps(Call.model_json_schema(), indent=2))
 
 
 WorkersOption = Annotated[

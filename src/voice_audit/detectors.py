@@ -114,12 +114,48 @@ def in_scope(scope: SpeakerScope, speaker: Speaker) -> bool:
     return scope in ("any", speaker.value)
 
 
+_SENTENCE: Final = re.compile(r"[^.?!]+")
+
+
+def first_unexcused_match(
+    patterns: PatternSet, unless: PatternSet, text: str
+) -> tuple[int, int] | None:
+    """Span of the earliest match not excused by ``unless`` in its sentence.
+
+    Every start position is tried (not just non-overlapping ``finditer``
+    matches), so an excused match cannot hide a later, overlapping one:
+    in "never share your pin, give me the otp" the second request is found.
+    """
+    if not unless.regexes:
+        found = patterns.search(text)
+        return None if found is None else (found.start(), found.end())
+    best: tuple[int, int] | None = None
+    for sentence in _SENTENCE.finditer(text):
+        body = sentence.group()
+        for regex in patterns.regexes:
+            position = 0
+            while (found := regex.search(body, position)) is not None:
+                if unless.search(body[: found.start()]) is None:
+                    span = (
+                        sentence.start() + found.start(),
+                        sentence.start() + found.end(),
+                    )
+                    if best is None or span[0] < best[0]:
+                        best = span
+                    break
+                position = found.start() + 1
+        if best is not None:
+            return best
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class PatternDetector:
     """Flags in-scope utterances that match a forbidden pattern."""
 
     patterns: PatternSet
     scope: SpeakerScope
+    unless: PatternSet = PatternSet(())
 
     def detect(self, call: NormalizedCall) -> list[Finding]:
         """One finding per matching utterance."""
@@ -127,12 +163,12 @@ class PatternDetector:
         for turn, text in call.turns():
             if not in_scope(self.scope, turn.speaker):
                 continue
-            found = self.patterns.search(text)
-            if found is not None:
+            span = first_unexcused_match(self.patterns, self.unless, text)
+            if span is not None:
                 findings.append(
                     Finding(
                         turn.index,
-                        evidence_snippet(text, found.start(), found.end()),
+                        evidence_snippet(text, *span),
                         f"{turn.speaker.value} used a prohibited phrase",
                     )
                 )
@@ -339,7 +375,11 @@ def build_detector(spec: DetectorSpec) -> Detector:  # noqa: PLR0911 - one per k
     """Instantiate the detector for a validated spec."""
     match spec:
         case PatternSpec():
-            return PatternDetector(PatternSet.of(spec.patterns), spec.speaker)
+            return PatternDetector(
+                PatternSet.of(spec.patterns),
+                spec.speaker,
+                PatternSet.of(spec.unless_preceded_by),
+            )
         case PiiSpec():
             return PiiDetector(frozenset(spec.types), spec.speaker)
         case MustPrecedeSpec():

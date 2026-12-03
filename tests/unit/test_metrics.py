@@ -4,6 +4,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
+from voice_audit import __version__
 from voice_audit.ingest import RecordError
 from voice_audit.metrics import (
     MAX_ERROR_SAMPLES,
@@ -18,6 +19,7 @@ from voice_audit.runner import Audited
 POLICIES = ("a", "b", "c")
 SEVERITIES = {"a": Severity.LOW, "b": Severity.HIGH, "c": Severity.CRITICAL}
 START = datetime(2026, 12, 3, tzinfo=UTC)
+DIGEST = "ab" * 32
 
 
 def result(call_id: str, *policies: str) -> AuditResult:
@@ -142,7 +144,9 @@ class TestRunCollector:
         collector.add(Audited(result("1", "c", "a"), 1_000_000, 2_000_000))
         collector.add(Audited(result("1"), 3_000_000, 4_000_000))  # duplicate id
         collector.add(RecordError("in.jsonl", 7, "bad json"))
-        summary = collector.summary(2.0, {"workers": "1"})
+        summary = collector.summary(2.0, {"workers": "1"}, policy_digest=DIGEST)
+        assert (summary.tool_version, summary.policy_digest) == (__version__, DIGEST)
+        assert summary.policy_count == len(SEVERITIES)
         assert summary.calls_audited == 2
         assert summary.duplicate_call_ids == 1
         assert summary.record_errors == 1
@@ -155,7 +159,7 @@ class TestRunCollector:
         assert summary.evaluation is not None
 
     def test_without_labels_and_zero_time(self) -> None:
-        summary = RunCollector(SEVERITIES).summary(0.0, {})
+        summary = RunCollector(SEVERITIES).summary(0.0, {}, policy_digest=DIGEST)
         assert summary.evaluation is None
         assert summary.throughput_calls_per_s == 0.0
 
@@ -163,6 +167,6 @@ class TestRunCollector:
         collector = RunCollector(SEVERITIES)
         for line in range(MAX_ERROR_SAMPLES + 5):
             collector.add(RecordError("f", line, "x"))
-        summary = collector.summary(1.0, {})
+        summary = collector.summary(1.0, {}, policy_digest=DIGEST)
         assert summary.record_errors == MAX_ERROR_SAMPLES + 5
         assert len(summary.error_samples) == MAX_ERROR_SAMPLES

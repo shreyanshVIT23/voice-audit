@@ -65,19 +65,31 @@ class TestReadCalls:
         good = call("ok").model_dump_json()
         path.write_text(
             f"{good}\n\nnot json\n"
-            '{"call_id": "x", "started_at": "2026-12-03T00:00:00Z", "turns": [], '
-            '"extra": 1}\n'
+            '{"call_id": "x", "started_at": "2026-12-03T00:00:00Z", '
+            '"turns": "nope"}\n'
             f"{good}\n",
             encoding="utf-8",
         )
         records = list(read_calls(path))
         assert [type(r) for r in records] == [Call, RecordError, RecordError, Call]
-        not_json, extra = records[1], records[2]
+        not_json, bad_turns = records[1], records[2]
         assert isinstance(not_json, RecordError)
-        assert isinstance(extra, RecordError)
+        assert isinstance(bad_turns, RecordError)
         assert not_json.line == 3  # blank line 2 is skipped, numbering is not
         assert "Invalid JSON" in not_json.error
-        assert extra.error.startswith("extra:")
+        assert bad_turns.error.startswith("turns:")
+
+    def test_foreign_metadata_is_ignored(self, tmp_path: Path) -> None:
+        path = tmp_path / "calls.jsonl"
+        path.write_text(
+            '{"call_id": "x", "started_at": "2026-12-03T00:00:00Z", '
+            '"agent_id": "bot-7", "turns": [{"index": 0, "speaker": "agent", '
+            '"text": "hi", "start_ms": 0, "end_ms": 5, "confidence": 0.93}]}\n',
+            encoding="utf-8",
+        )
+        (record,) = read_calls(path)
+        assert isinstance(record, Call)
+        assert record.turns[0].text == "hi"
 
     def test_oversized_record_rejected_unparsed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -13,6 +13,7 @@ Regular expressions are matched against *normalised* text (see
 :mod:`voice_audit.normalize`), so they should be written in lowercase.
 """
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -66,11 +67,18 @@ class _Spec(BaseModel):
 
 
 class PatternSpec(_Spec):
-    """Flag any in-scope utterance matching one of ``patterns``."""
+    """Flag any in-scope utterance matching one of ``patterns``.
+
+    ``unless_preceded_by`` drops a match when one of these regexes matches the
+    text between the start of the match's sentence and the match itself, e.g.
+    a negation in "please never share your OTP". Write them anchored with
+    ``$`` so they describe what comes *immediately* before the match.
+    """
 
     kind: Literal["pattern"]
     speaker: SpeakerScope = "agent"
     patterns: Patterns
+    unless_preceded_by: tuple[RegexStr, ...] = ()
 
 
 class PiiSpec(_Spec):
@@ -179,6 +187,17 @@ class PolicySet(_Spec):
                 raise ValueError(msg)
             seen.add(policy.id)
         return self
+
+
+def policy_digest(policies: PolicySet) -> str:
+    """SHA-256 of the validated policy set, for the audit trail.
+
+    It is computed from the canonical model dump, not the raw YAML, so
+    comments, whitespace and key order do not change it, but any change to a
+    policy's meaning (a pattern, a severity, a threshold, the order) does.
+    Each result set records which exact rules produced it.
+    """
+    return hashlib.sha256(policies.model_dump_json().encode("utf-8")).hexdigest()
 
 
 def parse_policy_document(text: str, source: str = "<string>") -> PolicySet:

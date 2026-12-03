@@ -70,10 +70,22 @@ class TestTurn:
                 }
             )
 
-    def test_extra_field_rejected(self) -> None:
+    def test_unknown_input_field_is_ignored(self) -> None:
+        parsed = Turn.model_validate_json(
+            '{"index":0,"speaker":"agent","text":"","start_ms":0,'
+            '"end_ms":1,"emotion":"angry"}'
+        )
+        assert parsed == turn(end=1, text="")
+        assert "emotion" not in parsed.model_dump()
+
+    def test_unknown_field_still_rejected_on_output_models(self) -> None:
         with pytest.raises(ValidationError, match="Extra inputs"):
+            AuditResult.model_validate_json('{"call_id":"c","violations":[],"x":1}')
+
+    def test_known_fields_stay_strict_when_extras_are_ignored(self) -> None:
+        with pytest.raises(ValidationError, match="valid integer"):
             Turn.model_validate_json(
-                '{"index":0,"speaker":"agent","text":"","start_ms":0,'
+                '{"index":"0","speaker":"agent","text":"","start_ms":0,'
                 '"end_ms":1,"emotion":"angry"}'
             )
 

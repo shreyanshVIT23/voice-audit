@@ -14,6 +14,7 @@ from voice_audit.policies import (
     check_regex,
     load_policies,
     parse_policy_document,
+    policy_digest,
 )
 
 PATTERN_POLICY = """
@@ -123,6 +124,31 @@ policies:
         text = doc("dup") + doc("dup").split("policies:\n")[1]
         with pytest.raises(PolicyLoadError, match="duplicate policy id 'dup'"):
             parse_policy_document(text)
+
+
+class TestPolicyDigest:
+    def test_is_hex_sha256_and_stable_across_loads(self) -> None:
+        first = policy_digest(parse_policy_document(doc()))
+        assert len(first) == 64
+        assert int(first, 16) >= 0
+        assert policy_digest(parse_policy_document(doc())) == first
+
+    def test_ignores_comments_and_formatting(self) -> None:
+        commented = "# a comment\n" + doc().replace("high", "high   # sev")
+        assert policy_digest(parse_policy_document(commented)) == policy_digest(
+            parse_policy_document(doc())
+        )
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [("high", "low"), ("bad", "worse"), ("p1", "p2")],
+    )
+    def test_changes_when_meaning_changes(self, old: str, new: str) -> None:
+        changed = doc().replace(old, new)
+        assert changed != doc()
+        assert policy_digest(parse_policy_document(changed)) != policy_digest(
+            parse_policy_document(doc())
+        )
 
 
 class TestCallWindowSpec:

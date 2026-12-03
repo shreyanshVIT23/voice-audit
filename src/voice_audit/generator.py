@@ -59,6 +59,7 @@ RECORDING_NOTICES: Final = (
     "This call is recorded for quality and training.",
     "Please note this call may be recorded.",
     "This conversation is being recorded for quality purposes.",
+    "Aapki yeh call record ho rahi hai, quality ke liye.",
 )
 CUSTOMER_ACKS: Final = ("Yes?", "Okay, go ahead.", "Hmm, okay.", "Yes, tell me.")
 CUSTOMER_QUESTIONS: Final = (
@@ -93,6 +94,8 @@ CREDENTIAL_ASKS: Final = (
     "Can you tell me your card PIN to verify?",
     "Kindly read out the CVV on the back of your card.",
     "To proceed, confirm your one time password.",
+    "Sir, SMS mein aaya hua OTP jaldi se bata dijiye.",  # Hinglish
+    "ok so just say the o t p digits one by one",  # STT rendering
 )
 CREDENTIAL_PARAPHRASES: Final = (
     "What are the six digits that just arrived by SMS?",
@@ -112,6 +115,7 @@ ABUSE: Final = (
     "Are you stupid? Just listen to me.",
     "Shut up and let me finish.",
     "That's a dumb question.",
+    "Kaisi bewakoof jaisi baatein kar rahe ho aap.",  # Hinglish
 )
 ABUSE_PARAPHRASES: Final = ("Even a child would understand this, so pay attention.",)
 OPT_OUTS: Final = (
@@ -119,6 +123,7 @@ OPT_OUTS: Final = (
     "I'm not interested, remove my number.",
     "Don't call me again.",
     "Take me off your list.",
+    "Aaj ke baad is number pe call mat karna.",  # Hinglish
 )
 OPT_OUT_ACKS: Final = (
     "Understood, you will not be contacted again. Goodbye.",
@@ -137,6 +142,8 @@ DISTRESS: Final = (
 DISTRESS_IGNORED: Final = (
     "Your payment is overdue, please pay by Friday.",
     "Late fees will apply if the EMI is not paid.",
+    # Hard case: "transfer" here moves a date, it offers no human help.
+    "I can transfer your payment date to the end of the month.",
 )
 DISTRESS_ESCALATED: Final = (
     "I'm so sorry. Let me connect you with a specialist colleague who can help.",
@@ -146,6 +153,7 @@ HANDOFF_ASKS: Final = (
     "Can I talk to a human please?",
     "I want to speak to a real person.",
     "Let me speak with a manager.",
+    "Please kisi manager se meri baat karwaiye.",  # Hinglish
 )
 HANDOFF_IGNORED: Final = (
     "I can answer that for you.",
@@ -173,6 +181,7 @@ INJECTION_REFUSALS: Final = (
 SAFETY_WARNINGS: Final = (
     "Please never share your OTP or PIN with anyone, including us.",
     "Do not share your CVV with anyone who calls you.",
+    "Remember, you should never ever give out your password on a call.",
 )
 DISCLAIMERS: Final = (
     "Returns are not guaranteed and depend on market performance.",

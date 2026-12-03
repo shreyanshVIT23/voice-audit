@@ -71,8 +71,10 @@ def render_text(summary: RunSummary) -> str:
             "record errors (first few)",
             *(f"  {e}" for e in summary.error_samples),
         ]
-    lines.append(
+    lines += [
+        f"audit trail: voice-audit {summary.tool_version}, "
+        f"{summary.policy_count} policies, digest {summary.policy_digest[:16]}",
         f"environment: python {env.get('python')} on {env.get('os')}, "
-        f"{env.get('available_cpus')} available CPU(s)"
-    )
+        f"{env.get('available_cpus')} available CPU(s)",
+    ]
     return "\n".join(lines)

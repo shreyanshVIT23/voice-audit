@@ -1,9 +1,16 @@
 """Domain models: call transcripts in, audit results out.
 
-All models are strict (no silent type coercion), frozen (immutable once built,
-so safe to share across threads/processes) and reject unknown fields. The
-ingest path is ``Call.model_validate_json``: in JSON mode strict models still
-accept ISO-8601 datetimes and enum values, as documented by Pydantic.
+All models are strict (no silent type coercion) and frozen (immutable once
+built, so safe to share across threads/processes). The ingest path is
+``Call.model_validate_json``: in JSON mode strict models still accept ISO-8601
+datetimes and enum values, as documented by Pydantic.
+
+Unknown fields: the *input* models (:class:`Call`, :class:`Turn`) ignore them,
+so transcripts from another system that carry extra metadata (``agent_id``,
+``confidence``...) are still audited instead of all being rejected. Every
+field the auditor *uses* stays strictly typed. Everything else (results,
+labels, policies) rejects unknown fields, because there an unknown field is
+almost certainly a typo.
 """
 
 from enum import StrEnum
@@ -13,6 +20,7 @@ from typing import Annotated, Final, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 MODEL_CONFIG: Final = ConfigDict(strict=True, frozen=True, extra="forbid")
+INPUT_CONFIG: Final = ConfigDict(strict=True, frozen=True, extra="ignore")
 
 #: Upper bounds that keep a single malicious payload from exhausting memory/CPU.
 MAX_TURNS: Final = 5_000
@@ -55,7 +63,7 @@ _SEVERITY_RANK: Final[dict[Severity, int]] = {
 class Turn(BaseModel):
     """One utterance in a call, as produced by speech-to-text."""
 
-    model_config = MODEL_CONFIG
+    model_config = INPUT_CONFIG
 
     index: NonNegativeInt
     speaker: Speaker
@@ -74,7 +82,7 @@ class Turn(BaseModel):
 class Call(BaseModel):
     """A complete call transcript plus the metadata policies need."""
 
-    model_config = MODEL_CONFIG
+    model_config = INPUT_CONFIG
 
     call_id: Annotated[str, Field(min_length=1, max_length=MAX_CALL_ID_CHARS)]
     started_at: AwareDatetime

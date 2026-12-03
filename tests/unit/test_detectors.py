@@ -18,6 +18,7 @@ from voice_audit.detectors import (
     ResponseRequiredDetector,
     build_detector,
     evidence_snippet,
+    first_unexcused_match,
     in_scope,
 )
 from voice_audit.models import Call, Speaker
@@ -125,6 +126,53 @@ class TestPatternDetector:
     def test_clean_call(self, make_call: CallFactory) -> None:
         detector = PatternDetector(PatternSet.of([r"\bidiot\b"]), "any")
         assert detector.detect(normalized(make_call, (A, "hello"))) == []
+
+
+class TestFirstUnexcusedMatch:
+    ASK = PatternSet.of([r"\b(share|give)\b.{0,30}?\b(otp|pin)\b"])
+    NEGATION = PatternSet.of([r"\b(never|not)\b[^,]{0,30}$"])
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("please share your otp", "share your otp"),
+            ("never share your otp", None),
+            ("please never ever share your otp", None),
+            # The comma ends the negation's reach: a real request still counts.
+            ("do not worry, just share your otp", "share your otp"),
+            # An excused match must not hide a later one in the same sentence.
+            ("never share your pin, give me the otp", "give me the otp"),
+            # Sentences are independent: a negation does not carry over.
+            ("never share your otp. now share your pin", "share your pin"),
+            ("nothing to see here", None),
+        ],
+    )
+    def test_spans(self, text: str, expected: str | None) -> None:
+        span = first_unexcused_match(self.ASK, self.NEGATION, text)
+        assert (None if span is None else text[span[0] : span[1]]) == expected
+
+    @pytest.mark.parametrize(
+        "order", [[r"\bpin\b", r"\botp\b"], [r"\botp\b", r"\bpin\b"]]
+    )
+    def test_earliest_across_patterns(self, order: list[str]) -> None:
+        text = "the otp and the pin"
+        span = first_unexcused_match(PatternSet.of(order), self.NEGATION, text)
+        assert span is not None
+        assert text[span[0] : span[1]] == "otp"
+
+    def test_without_unless_is_plain_search(self) -> None:
+        assert first_unexcused_match(self.ASK, PatternSet(()), "never share otp") == (
+            6,
+            15,
+        )
+
+    def test_detector_uses_unless(self, make_call: CallFactory) -> None:
+        detector = PatternDetector(self.ASK, "agent", self.NEGATION)
+        call = normalized(
+            make_call, (A, "Never share your OTP."), (A, "Give me the PIN.")
+        )
+        (finding,) = detector.detect(call)
+        assert finding.turn_index == 1
 
 
 class TestPiiDetector:

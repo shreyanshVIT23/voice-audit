@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from voice_audit.cli import EXIT_OK, EXIT_USAGE, EXIT_VIOLATIONS, app
 from voice_audit.models import AuditResult
+from voice_audit.policies import load_policies, policy_digest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POLICIES = REPO_ROOT / "policies"
@@ -109,6 +110,26 @@ class TestAudit:
         code, _, _ = run(*args, "--out", str(tmp_path / "o"), "--fail-on", "low")
         assert code == EXIT_OK
 
+    def test_nothing_readable_is_a_usage_error(self, tmp_path: Path) -> None:
+        bad = tmp_path / "bad.jsonl"
+        bad.write_text('{"id": 1, "transcript": "hi"}\nnot json\n', encoding="utf-8")
+        args = ["audit", "-i", str(bad), "--policies", str(POLICIES)]
+        code, _, err = run(*args, "--out", str(tmp_path / "o"))
+        assert code == EXIT_USAGE
+        assert "none of 2 record(s)" in err
+        assert "voice-audit schema" in err
+
+    def test_summary_records_policy_digest(self, dataset: Path, tmp_path: Path) -> None:
+        out = tmp_path / "o"
+        args = ["audit", "-i", str(dataset), "--policies", str(POLICIES)]
+        code, stdout, _ = run(*args, "--out", str(out), "--workers", "1")
+        assert code == EXIT_OK
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        expected = policy_digest(load_policies(POLICIES))
+        assert summary["policy_digest"] == expected
+        assert summary["policy_count"] == 12
+        assert f"digest {expected[:16]}" in stdout
+
     @pytest.mark.parametrize(
         ("args", "message"),
         [
@@ -155,6 +176,14 @@ class TestCompile:
         code, _, err = run(*args)
         assert code == EXIT_USAGE
         assert "unknown policy id" in err
+
+
+def test_schema_command() -> None:
+    code, stdout, _ = run("schema")
+    assert code == EXIT_OK
+    schema = json.loads(stdout)
+    assert schema["title"] == "Call"
+    assert {"call_id", "started_at", "turns"} <= set(schema["required"])
 
 
 class TestDemo:
