@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+{#- Rendered with autoescape on and StrictUndefined (see report.py).
+    Every value from a transcript (call ids, evidence) is escaped by Jinja2,
+    and evidence is PII-masked before it ever reaches this template. -#}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voice-audit report</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1f; --muted: #6b6b70;
+    --line: #e3e3e0; --accent: #2f5bd3;
+    --critical: #c0262d; --high: #c75a00; --medium: #9a6b00; --low: #5f6b7a;
+    --good: #1f7a4a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141416; --card: #1d1d20; --ink: #ececef; --muted: #9a9aa2;
+      --line: #2e2e33; --accent: #7c9cff;
+      --critical: #ff6b70; --high: #ff9d4d; --medium: #e8c15a; --low: #a3adbb;
+      --good: #5fd39a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 17px; margin: 36px 0 12px; }
+  .sub { color: var(--muted); margin: 0; }
+  .tiles {
+    display: grid; gap: 12px; margin-top: 24px;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  }
+  .tile {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px 16px;
+  }
+  .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .k { color: var(--muted); font-size: 13px; }
+  table {
+    width: 100%; border-collapse: collapse; background: var(--card);
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  }
+  th, td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  tr:last-child td { border-bottom: 0; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.total td { font-weight: 650; }
+  .sev {
+    display: inline-block; padding: 1px 8px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; color: #fff;
+  }
+  .sev-critical { background: var(--critical); }
+  .sev-high { background: var(--high); }
+  .sev-medium { background: var(--medium); }
+  .sev-low { background: var(--low); }
+  .na { color: var(--muted); }
+  .weak { color: var(--critical); font-weight: 600; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; }
+  .evidence { max-width: 520px; overflow-wrap: anywhere; }
+  .note { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  footer { margin-top: 40px; color: var(--muted); font-size: 13px; }
+  footer dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 8px 0 0; }
+  footer dt { font-weight: 600; }
+  footer dd { margin: 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Voice-agent safety audit</h1>
+  <p class="sub">
+    {{ summary.calls_audited }} calls checked against {{ summary.policy_count }} policies
+    &middot; voice-audit {{ summary.tool_version }}
+  </p>
+
+  <section class="tiles" aria-label="Key figures">
+    <div class="tile"><div class="v">{{ "{:,}".format(summary.calls_audited) }}</div><div class="k">calls audited</div></div>
+    <div class="tile"><div class="v">{{ "{:.1%}".format(flagged_share) }}</div><div class="k">calls with a violation ({{ summary.calls_with_violations }})</div></div>
+    <div class="tile"><div class="v">{{ summary.violations_by_severity["critical"] }}</div><div class="k">critical violations</div></div>
+    <div class="tile"><div class="v">{{ "{:,.0f}".format(summary.throughput_calls_per_s) }}/s</div><div class="k">throughput, {{ summary.environment.get("workers", "?") }} worker(s)</div></div>
+    <div class="tile"><div class="v">{{ "{:.2f}".format(summary.service_latency.p99_ms) }} ms</div><div class="k">p99 audit time per call</div></div>
+    {% if summary.evaluation %}
+    <div class="tile"><div class="v">{{ summary.evaluation.micro.f1 | ratio }}</div><div class="k">F1 vs labels (micro)</div></div>
+    {% endif %}
+    {% if summary.record_errors %}
+    <div class="tile"><div class="v weak">{{ summary.record_errors }}</div><div class="k">unreadable records</div></div>
+    {% endif %}
+  </section>
+
+  <h2>Violations by policy</h2>
+  <table>
+    <thead><tr>
+      <th>Policy</th><th>Severity</th><th class="n">Violations</th>
+      {% if summary.evaluation %}<th class="n">TP</th><th class="n">FP</th><th class="n">FN</th><th class="n">Precision</th><th class="n">Recall</th><th class="n">F1</th>{% endif %}
+    </tr></thead>
+    <tbody>
+    {% for row in policy_rows %}
+      <tr>
+        <td class="mono">{{ row.policy_id }}</td>
+        <td><span class="sev sev-{{ row.severity }}">{{ row.severity }}</span></td>
+        <td class="n">{{ row.count }}</td>
+        {% if row.score %}
+        <td class="n">{{ row.score.tp }}</td><td class="n">{{ row.score.fp }}</td><td class="n">{{ row.score.fn }}</td>
+        <td class="n">{{ row.score.precision | ratio }}</td><td class="n">{{ row.score.recall | ratio }}</td><td class="n">{{ row.score.f1 | ratio }}</td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    {% if summary.evaluation %}
+      {% set m = summary.evaluation.micro %}
+      <tr class="total">
+        <td>All policies (micro)</td><td></td><td class="n">{{ summary.violations_by_policy.values() | sum }}</td>
+        <td class="n">{{ m.tp }}</td><td class="n">{{ m.fp }}</td><td class="n">{{ m.fn }}</td>
+        <td class="n">{{ m.precision | ratio }}</td><td class="n">{{ m.recall | ratio }}</td><td class="n">{{ m.f1 | ratio }}</td>
+      </tr>
+    {% endif %}
+    </tbody>
+  </table>
+  {% if summary.evaluation %}
+  <p class="note">
+    Scored at call level per policy against {{ summary.evaluation.labelled_calls }} labelled calls
+    ({{ summary.evaluation.unlabelled_calls }} unlabelled, {{ summary.evaluation.labels_without_result }} labels without a result).
+    &ldquo;n/a&rdquo; means the ratio is undefined (nothing flagged or nothing expected), not zero.
+  </p>
+
+  <h2>Accuracy by scenario tag</h2>
+  <table>
+    <thead><tr><th>Tag</th><th class="n">TP</th><th class="n">FP</th><th class="n">FN</th><th class="n">Precision</th><th class="n">Recall</th><th class="n">F1</th></tr></thead>
+    <tbody>
+    {% for s in summary.evaluation.by_tag %}
+      <tr>
+        <td class="mono">{{ s.name }}</td>
+        <td class="n">{{ s.tp }}</td><td class="n">{{ s.fp }}</td><td class="n">{{ s.fn }}</td>
+        <td class="n">{{ s.precision | ratio }}</td><td class="n">{{ s.recall | ratio }}</td>
+        <td class="n {% if s.f1 is not none and s.f1 < 0.5 %}weak{% endif %}">{{ s.f1 | ratio }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="na">No tags in the labels.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <h2>Latency</h2>
+  <table>
+    <thead><tr><th>Measure</th><th class="n">p50</th><th class="n">p95</th><th class="n">p99</th><th class="n">max</th><th class="n">mean</th></tr></thead>
+    <tbody>
+    {% for label, s in [("Service (engine time per call)", summary.service_latency), ("End-to-end (incl. queueing and IPC)", summary.end_to_end_latency)] %}
+      <tr>
+        <td>{{ label }}</td>
+        <td class="n">{{ "%.3f" | format(s.p50_ms) }}</td><td class="n">{{ "%.3f" | format(s.p95_ms) }}</td>
+        <td class="n">{{ "%.3f" | format(s.p99_ms) }}</td><td class="n">{{ "%.3f" | format(s.max_ms) }}</td>
+        <td class="n">{{ "%.3f" | format(s.mean_ms) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">Milliseconds per call. Wall time {{ "%.2f" | format(summary.wall_seconds) }} s.</p>
+
+  <h2>Example violations</h2>
+  {% if summary.violation_samples %}
+  <table>
+    <thead><tr><th>Severity</th><th>Policy</th><th>Call</th><th class="n">Turn</th><th>Evidence (PII masked)</th></tr></thead>
+    <tbody>
+    {% for v in summary.violation_samples %}
+      <tr>
+        <td><span class="sev sev-{{ v.severity.value }}">{{ v.severity.value }}</span></td>
+        <td class="mono">{{ v.policy_id }}</td>
+        <td class="mono">{{ v.call_id }}</td>
+        <td class="n">{{ "call" if v.turn_index is none else v.turn_index }}</td>
+        <td class="evidence"><span class="mono">{{ v.evidence }}</span><br><span class="na">{{ v.message }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">Up to {{ samples_per_policy }} per policy, most severe first. Full results are in <code>results.jsonl</code>.</p>
+  {% else %}
+  <p class="na">No violations found.</p>
+  {% endif %}
+
+  {% if summary.error_samples %}
+  <h2>Unreadable records (first {{ summary.error_samples | length }})</h2>
+  <table><tbody>
+    {% for e in summary.error_samples %}<tr><td class="mono">{{ e }}</td></tr>{% endfor %}
+  </tbody></table>
+  {% endif %}
+
+  <footer>
+    <strong>Audit trail</strong>
+    <dl>
+      <dt>Tool</dt><dd>voice-audit {{ summary.tool_version }}</dd>
+      <dt>Policy digest</dt><dd class="mono">{{ summary.policy_digest }}</dd>
+      <dt>Duplicate call ids</dt><dd>{{ summary.duplicate_call_ids }}</dd>
+      {% for key, value in summary.environment | dictsort %}
+      <dt>{{ key }}</dt><dd>{{ value }}</dd>
+      {% endfor %}
+    </dl>
+  </footer>
+</main>
+</body>
+</html>

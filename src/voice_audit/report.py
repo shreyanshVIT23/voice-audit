@@ -1,10 +1,23 @@
-"""Human-readable rendering of a :class:`~voice_audit.metrics.RunSummary`.
+"""Human-readable renderings of a :class:`~voice_audit.metrics.RunSummary`.
 
-Plain text for the terminal now; the HTML report (Jinja2, autoescaped) is
-added on top of the same summary model, so both always agree.
+Both the terminal text and the HTML page are rendered from the same summary
+model, so they always agree. The HTML uses Jinja2 with autoescaping on (call
+ids and evidence come from untrusted transcripts) and ``StrictUndefined`` (a
+missing variable is a bug and fails loudly, rather than rendering as blank).
 """
 
-from voice_audit.metrics import LatencyStats, RunSummary, Score
+from dataclasses import dataclass
+from functools import cache
+
+from jinja2 import Environment, PackageLoader, StrictUndefined, select_autoescape
+
+from voice_audit.metrics import (
+    SAMPLES_PER_POLICY,
+    LatencyStats,
+    RunSummary,
+    Score,
+)
+from voice_audit.models import Severity
 
 
 def _ratio(value: float | None) -> str:
@@ -25,14 +38,16 @@ def _score_row(score: Score) -> str:
     )
 
 
+def flagged_share(summary: RunSummary) -> float:
+    """Fraction of audited calls with at least one violation (0 when empty)."""
+    if not summary.calls_audited:
+        return 0.0
+    return summary.calls_with_violations / summary.calls_audited
+
+
 def render_text(summary: RunSummary) -> str:
     """A compact multi-line report for the terminal."""
     env = summary.environment
-    share = (
-        summary.calls_with_violations / summary.calls_audited
-        if summary.calls_audited
-        else 0.0
-    )
     lines = [
         f"voice-audit: {summary.calls_audited} calls audited in "
         f"{summary.wall_seconds:.2f} s "
@@ -40,7 +55,8 @@ def render_text(summary: RunSummary) -> str:
         f"{env.get('workers', '?')} worker(s))",
         f"  record errors: {summary.record_errors}   "
         f"duplicate call ids: {summary.duplicate_call_ids}",
-        f"  calls with violations: {summary.calls_with_violations} ({share:.1%})",
+        f"  calls with violations: {summary.calls_with_violations} "
+        f"({flagged_share(summary):.1%})",
         "latency",
         _latency("service", summary.service_latency),
         _latency("end-to-end", summary.end_to_end_latency),
@@ -78,3 +94,56 @@ def render_text(summary: RunSummary) -> str:
         f"{env.get('available_cpus')} available CPU(s)",
     ]
     return "\n".join(lines)
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRow:
+    """One row of the HTML per-policy table."""
+
+    policy_id: str
+    severity: str
+    count: int
+    score: Score | None
+
+
+def policy_rows(
+    summary: RunSummary, severities: dict[str, Severity]
+) -> list[PolicyRow]:
+    """Join violation counts, severities and (if labelled) scores by policy."""
+    scores = (
+        {score.name: score for score in summary.evaluation.per_policy}
+        if summary.evaluation
+        else {}
+    )
+    return [
+        PolicyRow(policy, severities[policy].value, count, scores.get(policy))
+        for policy, count in summary.violations_by_policy.items()
+    ]
+
+
+@cache
+def _environment() -> Environment:
+    environment = Environment(
+        loader=PackageLoader("voice_audit"),
+        autoescape=select_autoescape(["html", "xml"]),
+        undefined=StrictUndefined,
+        keep_trailing_newline=True,
+    )
+    environment.filters["ratio"] = ratio_filter
+    return environment
+
+
+def ratio_filter(value: float | None) -> str:
+    """Jinja2 filter: a ratio to 3 decimals, or ``n/a`` when undefined."""
+    return "n/a" if value is None else f"{value:.3f}"
+
+
+def render_html(summary: RunSummary, severities: dict[str, Severity]) -> str:
+    """A self-contained HTML report (inline CSS, no scripts, no external assets)."""
+    template = _environment().get_template("report.html")
+    return template.render(
+        summary=summary,
+        flagged_share=flagged_share(summary),
+        policy_rows=policy_rows(summary, severities),
+        samples_per_policy=SAMPLES_PER_POLICY,
+    )

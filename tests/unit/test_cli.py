@@ -129,6 +129,9 @@ class TestAudit:
         assert summary["policy_digest"] == expected
         assert summary["policy_count"] == 12
         assert f"digest {expected[:16]}" in stdout
+        page = (out / "report.html").read_text(encoding="utf-8")
+        assert expected in page
+        assert "Voice-agent safety audit" in page
 
     @pytest.mark.parametrize(
         ("args", "message"),

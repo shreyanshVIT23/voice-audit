@@ -8,6 +8,7 @@ from voice_audit import __version__
 from voice_audit.ingest import RecordError
 from voice_audit.metrics import (
     MAX_ERROR_SAMPLES,
+    SAMPLES_PER_POLICY,
     Evaluator,
     RunCollector,
     latency_stats,
@@ -162,6 +163,16 @@ class TestRunCollector:
         summary = RunCollector(SEVERITIES).summary(0.0, {}, policy_digest=DIGEST)
         assert summary.evaluation is None
         assert summary.throughput_calls_per_s == 0.0
+
+    def test_violation_samples_capped_per_policy_and_ordered(self) -> None:
+        collector = RunCollector(SEVERITIES)
+        for i in range(SAMPLES_PER_POLICY + 3):
+            collector.add(Audited(result(f"a{i}", "a"), 1, 1))
+        collector.add(Audited(result("c0", "c"), 1, 1))
+        samples = collector.summary(1.0, {}, policy_digest=DIGEST).violation_samples
+        assert [s.policy_id for s in samples] == ["c"] + ["a"] * SAMPLES_PER_POLICY
+        assert samples[1].call_id == "a0"  # first seen kept, in order
+        assert samples[0].severity is Severity.CRITICAL
 
     def test_error_samples_are_capped(self) -> None:
         collector = RunCollector(SEVERITIES)

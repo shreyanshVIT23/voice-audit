@@ -34,7 +34,7 @@ from voice_audit.policies import (
     load_policies,
     policy_digest,
 )
-from voice_audit.report import render_text
+from voice_audit.report import render_html, render_text
 from voice_audit.runner import (
     DEFAULT_CHUNKSIZE,
     Audited,
@@ -56,6 +56,7 @@ CALLS_FILE: Final = "calls.jsonl"
 LABELS_FILE: Final = "labels.jsonl"
 RESULTS_FILE: Final = "results.jsonl"
 SUMMARY_FILE: Final = "summary.json"
+REPORT_FILE: Final = "report.html"
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -184,9 +185,8 @@ def run_audit(  # noqa: PLR0913 - mirrors the CLI options one to one
     records = _records(source)
     streaming_in = source == STDIO
     worker_count = workers or (1 if streaming_in else default_workers())
-    collector = RunCollector(
-        severities={p.id: p.severity for p in policies.policies}, labels=labels
-    )
+    severities = {p.id: p.severity for p in policies.policies}
+    collector = RunCollector(severities=severities, labels=labels)
     started = time.perf_counter()
     with ExitStack() as stack:
         sink: TextIO
@@ -212,6 +212,9 @@ def run_audit(  # noqa: PLR0913 - mirrors the CLI options one to one
     if out != STDIO:
         (Path(out) / SUMMARY_FILE).write_text(
             summary.model_dump_json(indent=2), encoding="utf-8"
+        )
+        (Path(out) / REPORT_FILE).write_text(
+            render_html(summary, severities), encoding="utf-8"
         )
     typer.echo(render_text(summary), err=out == STDIO)
     if summary.calls_audited == 0 and summary.record_errors > 0:

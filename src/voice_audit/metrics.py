@@ -24,6 +24,9 @@ from voice_audit.runner import Audited, Outcome
 
 NS_PER_MS: Final = 1_000_000
 MAX_ERROR_SAMPLES: Final = 20
+#: Example violations kept per policy, so one noisy policy cannot crowd out
+#: the rest and memory stays O(policies).
+SAMPLES_PER_POLICY: Final = 5
 _PERCENTILES: Final = 100
 _MIN_QUANTILE_POINTS: Final = 2
 
@@ -70,6 +73,19 @@ class Evaluation(BaseModel):
     by_tag: tuple[Score, ...]
 
 
+class ViolationSample(BaseModel):
+    """One example violation for the report (evidence is already PII-masked)."""
+
+    model_config = _REPORT_CONFIG
+
+    call_id: str
+    policy_id: str
+    severity: Severity
+    turn_index: int | None
+    evidence: str
+    message: str
+
+
 class RunSummary(BaseModel):
     """Everything ``summary.json`` and the reports are rendered from."""
 
@@ -91,6 +107,7 @@ class RunSummary(BaseModel):
     environment: dict[str, str]
     evaluation: Evaluation | None
     error_samples: tuple[str, ...]
+    violation_samples: tuple[ViolationSample, ...]
 
 
 def latency_stats(values_ns: Sequence[int]) -> LatencyStats:
@@ -209,6 +226,7 @@ class RunCollector:
     service_ns: list[int] = field(default_factory=list)
     end_to_end_ns: list[int] = field(default_factory=list)
     error_samples: list[str] = field(default_factory=list)
+    violation_samples: list[ViolationSample] = field(default_factory=list)
     _seen: set[str] = field(default_factory=set)
     _evaluator: Evaluator | None = None
 
@@ -239,6 +257,17 @@ class RunCollector:
         for violation in result.violations:
             self.by_policy[violation.policy_id] += 1
             self.by_severity[violation.severity.value] += 1
+            if self.by_policy[violation.policy_id] <= SAMPLES_PER_POLICY:
+                self.violation_samples.append(
+                    ViolationSample(
+                        call_id=result.call_id,
+                        policy_id=violation.policy_id,
+                        severity=violation.severity,
+                        turn_index=violation.turn_index,
+                        evidence=violation.evidence,
+                        message=violation.message,
+                    )
+                )
         self.service_ns.append(outcome.service_ns)
         self.end_to_end_ns.append(outcome.end_to_end_ns)
         if self._evaluator is not None:
@@ -271,4 +300,10 @@ class RunCollector:
             environment=environment,
             evaluation=self._evaluator.evaluation() if self._evaluator else None,
             error_samples=tuple(self.error_samples),
+            violation_samples=tuple(
+                sorted(
+                    self.violation_samples,
+                    key=lambda sample: (-sample.severity.rank, sample.policy_id),
+                )
+            ),
         )
