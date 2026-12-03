@@ -44,4 +44,6 @@ WORKDIR /app
 USER app
 
 ENTRYPOINT ["voice-audit"]
-CMD ["run", "--input", "data/sample", "--policies", "policies", "--out", "/app/out"]
+# Default: audit the bundled sample and score it against its labels.
+# Output lands in /app/out (bind-mounted by `make run`).
+CMD ["demo", "--out", "/app/out"]

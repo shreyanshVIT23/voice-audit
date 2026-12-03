@@ -1,3 +1,4 @@
+import io
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -9,10 +10,12 @@ from voice_audit.ingest import (
     IngestError,
     RecordError,
     jsonl_files,
+    read_call_stream,
     read_calls,
     read_ground_truth,
     summarize_validation_error,
     write_jsonl,
+    write_jsonl_stream,
 )
 from voice_audit.models import Call, GroundTruth, Speaker, Turn
 
@@ -131,6 +134,29 @@ class TestSummarizeValidationError:
         with pytest.raises(ValidationError) as caught:
             GroundTruth.model_validate_json("[]")
         assert summarize_validation_error(caught.value).startswith("<record>:")
+
+
+class TestStreams:
+    def test_read_call_stream(self) -> None:
+        payload = (call("a").model_dump_json() + "\n\n{oops\n").encode()
+        records = list(read_call_stream(io.BytesIO(payload), source="pipe"))
+        assert isinstance(records[0], Call)
+        assert isinstance(records[1], RecordError)
+        assert records[1].source == "pipe"
+        assert records[1].line == 3
+
+    def test_write_stream_flushes_each_record(self) -> None:
+        class CountingBuffer(io.StringIO):
+            flushes = 0
+
+            def flush(self) -> None:
+                self.flushes += 1
+                super().flush()
+
+        buffer = CountingBuffer()
+        assert write_jsonl_stream(buffer, [call("a"), call("b")], flush=True) == 2
+        assert buffer.flushes == 2
+        assert buffer.getvalue().count("\n") == 2
 
 
 class TestWriteJsonl:

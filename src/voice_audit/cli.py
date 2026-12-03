@@ -1,0 +1,252 @@
+"""Command-line interface: ``voice-audit generate | audit | demo``.
+
+Exit codes: 0 success, 1 a violation at or above ``--fail-on`` was found,
+2 unusable input (bad path, invalid policy file, invalid labels).
+"""
+
+import time
+from collections.abc import Iterator
+from contextlib import ExitStack
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated, Final, TextIO
+
+import typer
+
+from voice_audit.generator import GeneratorConfig, generate
+from voice_audit.ingest import (
+    IngestError,
+    RecordError,
+    jsonl_files,
+    read_call_stream,
+    read_calls,
+    read_ground_truth,
+    write_jsonl_stream,
+)
+from voice_audit.metrics import RunCollector, RunSummary
+from voice_audit.models import Call, GroundTruth, Severity
+from voice_audit.policies import PolicyLoadError, PolicySet, load_policies
+from voice_audit.report import render_text
+from voice_audit.runner import (
+    DEFAULT_CHUNKSIZE,
+    Audited,
+    audit_stream,
+    default_workers,
+    describe_environment,
+)
+
+EXIT_OK: Final = 0
+EXIT_VIOLATIONS: Final = 1
+EXIT_USAGE: Final = 2
+STDIO: Final = "-"
+
+DEFAULT_POLICIES: Final = Path("policies")
+DEFAULT_SAMPLE: Final = Path("data/sample")
+DEFAULT_OUT: Final = Path("out")
+CALLS_FILE: Final = "calls.jsonl"
+LABELS_FILE: Final = "labels.jsonl"
+RESULTS_FILE: Final = "results.jsonl"
+SUMMARY_FILE: Final = "summary.json"
+
+app = typer.Typer(
+    no_args_is_help=True,
+    add_completion=False,
+    help="Policy-as-code safety auditor for AI voice-agent call transcripts.",
+)
+
+
+class FailOn(StrEnum):
+    """Severity threshold for a non-zero exit (CI / alerting gate)."""
+
+    NEVER = "never"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+def _fail(message: str) -> typer.Exit:
+    typer.echo(f"error: {message}", err=True)
+    return typer.Exit(code=EXIT_USAGE)
+
+
+@app.command("generate")
+def generate_command(
+    count: Annotated[int, typer.Option(min=0, help="Number of calls.")] = 5_000,
+    seed: Annotated[int, typer.Option(help="RNG seed (same seed, same data).")] = 7,
+    out: Annotated[
+        str, typer.Option(help="Output directory, or '-' for calls on stdout.")
+    ] = str(DEFAULT_SAMPLE),
+) -> None:
+    """Generate labelled synthetic calls (calls.jsonl + labels.jsonl)."""
+    pairs = generate(count, GeneratorConfig(seed=seed))
+    if out == STDIO:
+        stdout = typer.get_text_stream("stdout")
+        write_jsonl_stream(stdout, (call for call, _ in pairs), flush=True)
+        return
+    directory = Path(out)
+    directory.mkdir(parents=True, exist_ok=True)
+    with (
+        (directory / CALLS_FILE).open("w", encoding="utf-8", newline="\n") as calls,
+        (directory / LABELS_FILE).open("w", encoding="utf-8", newline="\n") as labels,
+    ):
+        for call, truth in pairs:
+            write_jsonl_stream(calls, [call])
+            write_jsonl_stream(labels, [truth])
+    typer.echo(f"wrote {count} calls and labels to {directory}", err=True)
+
+
+def _load_policies(path: Path) -> PolicySet:
+    try:
+        return load_policies(path)
+    except PolicyLoadError as exc:
+        raise _fail(str(exc)) from exc
+
+
+def _load_labels(path: Path | None) -> dict[str, GroundTruth] | None:
+    if path is None:
+        return None
+    try:
+        return read_ground_truth(path)
+    except IngestError as exc:
+        raise _fail(str(exc)) from exc
+
+
+def _records(source: str) -> Iterator[Call | RecordError]:
+    if source == STDIO:
+        return read_call_stream(typer.get_binary_stream("stdin"))
+    path = Path(source)
+    try:
+        jsonl_files(path)  # fail fast, before any worker starts
+    except IngestError as exc:
+        raise _fail(str(exc)) from exc
+    return read_calls(path)
+
+
+def _breaches(summary: RunSummary, fail_on: FailOn) -> bool:
+    if fail_on is FailOn.NEVER:
+        return False
+    threshold = Severity(fail_on.value).rank
+    return any(
+        count and Severity(name).rank >= threshold
+        for name, count in summary.violations_by_severity.items()
+    )
+
+
+def run_audit(  # noqa: PLR0913 - mirrors the CLI options one to one
+    source: str,
+    *,
+    policies_path: Path,
+    out: str,
+    labels_path: Path | None,
+    workers: int | None,
+    chunksize: int,
+    fail_on: FailOn,
+) -> int:
+    """Shared body of ``audit`` and ``demo``; returns the exit code."""
+    policies = _load_policies(policies_path)
+    labels = _load_labels(labels_path)
+    records = _records(source)
+    streaming_in = source == STDIO
+    worker_count = workers or (1 if streaming_in else default_workers())
+    collector = RunCollector(
+        severities={p.id: p.severity for p in policies.policies}, labels=labels
+    )
+    started = time.perf_counter()
+    with ExitStack() as stack:
+        sink: TextIO
+        if out == STDIO:
+            sink = typer.get_text_stream("stdout")
+        else:
+            out_dir = Path(out)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            sink = stack.enter_context(
+                (out_dir / RESULTS_FILE).open("w", encoding="utf-8", newline="\n")
+            )
+        for outcome in audit_stream(
+            records, policies, workers=worker_count, chunksize=chunksize
+        ):
+            collector.add(outcome)
+            if isinstance(outcome, Audited):
+                write_jsonl_stream(sink, [outcome.result], flush=out == STDIO)
+    summary = collector.summary(
+        time.perf_counter() - started, describe_environment(worker_count)
+    )
+    if out != STDIO:
+        (Path(out) / SUMMARY_FILE).write_text(
+            summary.model_dump_json(indent=2), encoding="utf-8"
+        )
+    typer.echo(render_text(summary), err=out == STDIO)
+    return EXIT_VIOLATIONS if _breaches(summary, fail_on) else EXIT_OK
+
+
+WorkersOption = Annotated[
+    int | None,
+    typer.Option(
+        min=1, help="Worker processes (default: 1 for stdin, else min(4, CPUs))."
+    ),
+]
+ChunkOption = Annotated[int, typer.Option(min=1, help="Calls per worker task.")]
+FailOnOption = Annotated[
+    FailOn, typer.Option(help="Exit 1 if any violation is at least this severe.")
+]
+PoliciesOption = Annotated[Path, typer.Option(help="Policy YAML file or directory.")]
+
+
+@app.command("audit")
+def audit_command(  # noqa: PLR0913, PLR0917 - Typer maps parameters to options
+    input_path: Annotated[
+        str,
+        typer.Option(
+            "--input",
+            "-i",
+            help="Calls .jsonl file, directory, or '-' to stream from stdin.",
+        ),
+    ],
+    policies: PoliciesOption = DEFAULT_POLICIES,
+    out: Annotated[
+        str,
+        typer.Option(help="Output directory, or '-' to stream results to stdout."),
+    ] = str(DEFAULT_OUT),
+    labels: Annotated[
+        Path | None, typer.Option(help="Optional labels.jsonl for accuracy.")
+    ] = None,
+    workers: WorkersOption = None,
+    chunksize: ChunkOption = DEFAULT_CHUNKSIZE,
+    fail_on: FailOnOption = FailOn.NEVER,
+) -> None:
+    """Audit calls against the policy set."""
+    raise typer.Exit(
+        run_audit(
+            input_path,
+            policies_path=policies,
+            out=out,
+            labels_path=labels,
+            workers=workers,
+            chunksize=chunksize,
+            fail_on=fail_on,
+        )
+    )
+
+
+@app.command("demo")
+def demo_command(
+    data: Annotated[
+        Path, typer.Option(help="Directory holding calls.jsonl and labels.jsonl.")
+    ] = DEFAULT_SAMPLE,
+    policies: PoliciesOption = DEFAULT_POLICIES,
+    out: Annotated[Path, typer.Option(help="Output directory.")] = DEFAULT_OUT,
+    workers: WorkersOption = None,
+) -> None:
+    """End-to-end run on the bundled sample data, scored against its labels."""
+    raise typer.Exit(
+        run_audit(
+            str(data / CALLS_FILE),
+            policies_path=policies,
+            out=str(out),
+            labels_path=data / LABELS_FILE,
+            workers=workers,
+            chunksize=DEFAULT_CHUNKSIZE,
+            fail_on=FailOn.NEVER,
+        )
+    )

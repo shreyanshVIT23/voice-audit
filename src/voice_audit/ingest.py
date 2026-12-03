@@ -9,7 +9,7 @@ which Pydantic documents as faster than ``json.loads`` + ``model_validate``.
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import BinaryIO, Final, TextIO
 
 from pydantic import BaseModel, ValidationError
 
@@ -60,32 +60,46 @@ def summarize_validation_error(exc: ValidationError) -> str:
     return f"{location}: {first['msg']}{suffix}"
 
 
+def parse_lines[ModelT: BaseModel](
+    lines: Iterable[bytes], model: type[ModelT], source: str
+) -> Iterator[ModelT | RecordError]:
+    """Validate JSON lines into ``model``; blank lines are skipped.
+
+    Works on any byte-line iterable (a file, ``sys.stdin.buffer``, a socket
+    reader), so the same code serves batch files and live streams.
+    """
+    for line_number, raw in enumerate(lines, start=1):
+        if not raw.strip():
+            continue
+        if len(raw) > MAX_RECORD_BYTES:
+            yield RecordError(
+                source, line_number, f"record exceeds {MAX_RECORD_BYTES} bytes"
+            )
+            continue
+        try:
+            yield model.model_validate_json(raw)
+        except ValidationError as exc:
+            yield RecordError(source, line_number, summarize_validation_error(exc))
+
+
 def _read_records[ModelT: BaseModel](
     path: Path, model: type[ModelT]
 ) -> Iterator[ModelT | RecordError]:
     for file in jsonl_files(path):
         with file.open("rb") as stream:
-            for line_number, raw in enumerate(stream, start=1):
-                if not raw.strip():
-                    continue
-                if len(raw) > MAX_RECORD_BYTES:
-                    yield RecordError(
-                        str(file),
-                        line_number,
-                        f"record exceeds {MAX_RECORD_BYTES} bytes",
-                    )
-                    continue
-                try:
-                    yield model.model_validate_json(raw)
-                except ValidationError as exc:
-                    yield RecordError(
-                        str(file), line_number, summarize_validation_error(exc)
-                    )
+            yield from parse_lines(stream, model, str(file))
 
 
 def read_calls(path: Path) -> Iterator[Call | RecordError]:
     """Stream calls from a ``.jsonl`` file or a directory of them."""
     return _read_records(path, Call)
+
+
+def read_call_stream(
+    stream: BinaryIO, source: str = "<stdin>"
+) -> Iterator[Call | RecordError]:
+    """Stream calls from an open binary stream, record by record."""
+    return parse_lines(stream, Call, source)
 
 
 def read_ground_truth(path: Path) -> dict[str, GroundTruth]:
@@ -105,10 +119,23 @@ def read_ground_truth(path: Path) -> dict[str, GroundTruth]:
 def write_jsonl(path: Path, records: Iterable[BaseModel]) -> int:
     """Write one JSON document per line; return the number written."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
     with path.open("w", encoding="utf-8", newline="\n") as stream:
-        for record in records:
-            stream.write(record.model_dump_json())
-            stream.write("\n")
-            count += 1
+        return write_jsonl_stream(stream, records)
+
+
+def write_jsonl_stream(
+    stream: TextIO, records: Iterable[BaseModel], *, flush: bool = False
+) -> int:
+    """Write JSON lines to an open text stream; optionally flush each line.
+
+    Flushing per record is what makes ``audit --out -`` usable as a live
+    stream (each verdict is visible downstream as soon as it exists).
+    """
+    count = 0
+    for record in records:
+        stream.write(record.model_dump_json())
+        stream.write("\n")
+        if flush:
+            stream.flush()
+        count += 1
     return count

@@ -1,0 +1,148 @@
+import json
+import runpy
+import sys
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from voice_audit.cli import EXIT_OK, EXIT_USAGE, EXIT_VIOLATIONS, app
+from voice_audit.models import AuditResult
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+POLICIES = REPO_ROOT / "policies"
+
+runner = CliRunner()
+
+
+def run(*args: str, stdin: bytes | None = None) -> tuple[int, str, str]:
+    result = runner.invoke(app, list(args), input=stdin)
+    if result.exception and not isinstance(result.exception, SystemExit):
+        raise result.exception
+    return result.exit_code, result.stdout, result.stderr
+
+
+@pytest.fixture
+def dataset(tmp_path: Path) -> Path:
+    data = tmp_path / "data"
+    code, _, err = run("generate", "--count", "40", "--seed", "3", "--out", str(data))
+    assert code == EXIT_OK, err
+    return data
+
+
+class TestGenerate:
+    def test_writes_calls_and_labels(self, dataset: Path) -> None:
+        calls = (dataset / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+        labels = (dataset / "labels.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(calls) == len(labels) == 40
+        assert json.loads(calls[0])["call_id"] == json.loads(labels[0])["call_id"]
+
+    def test_stdout(self) -> None:
+        code, out, _ = run("generate", "--count", "3", "--out", "-")
+        assert code == EXIT_OK
+        assert len(out.splitlines()) == 3
+
+    def test_negative_count_rejected(self) -> None:
+        code, _, _ = run("generate", "--count", "-1")
+        assert code == EXIT_USAGE
+
+
+class TestAudit:
+    def test_directory_output_with_labels(self, dataset: Path, tmp_path: Path) -> None:
+        out = tmp_path / "out"
+        code, stdout, _ = run(
+            "audit",
+            "--input",
+            str(dataset / "calls.jsonl"),
+            "--policies",
+            str(POLICIES),
+            "--labels",
+            str(dataset / "labels.jsonl"),
+            "--out",
+            str(out),
+            "--workers",
+            "1",
+        )
+        assert code == EXIT_OK
+        assert "40 calls audited" in stdout
+        assert "accuracy vs labels" in stdout
+        results = (out / "results.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(results) == 40
+        AuditResult.model_validate_json(results[0])
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        assert summary["calls_audited"] == 40
+        assert summary["evaluation"]["labelled_calls"] == 40
+
+    def test_stdin_to_stdout_streaming(self, dataset: Path) -> None:
+        payload = (dataset / "calls.jsonl").read_bytes() + b"not json\n"
+        code, stdout, stderr = run(
+            "audit",
+            "--input",
+            "-",
+            "--out",
+            "-",
+            "--policies",
+            str(POLICIES),
+            stdin=payload,
+        )
+        assert code == EXIT_OK
+        lines = stdout.splitlines()
+        assert len(lines) == 40  # results only; the summary goes to stderr
+        assert "1 worker(s)" in stderr
+        assert "record errors: 1" in stderr
+
+    def test_fail_on_gate(self, dataset: Path, tmp_path: Path) -> None:
+        args = ["audit", "-i", str(dataset), "--policies", str(POLICIES)]
+        args += ["--out", str(tmp_path / "o"), "--workers", "1"]
+        code, _, _ = run(*args, "--fail-on", "low")
+        assert code == EXIT_VIOLATIONS
+        code, _, _ = run(*args, "--fail-on", "never")
+        assert code == EXIT_OK
+
+    def test_fail_on_not_triggered_by_clean_calls(self, tmp_path: Path) -> None:
+        clean = tmp_path / "clean.jsonl"
+        clean.write_text(
+            '{"call_id":"c","started_at":"2026-12-03T11:00:00+05:30","turns":[]}\n',
+            encoding="utf-8",
+        )
+        args = ["audit", "-i", str(clean), "--policies", str(POLICIES)]
+        code, _, _ = run(*args, "--out", str(tmp_path / "o"), "--fail-on", "low")
+        assert code == EXIT_OK
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (["-i", "missing.jsonl"], "no such file"),
+            (["-i", "-", "--policies", "missing.yaml"], "no such file"),
+            (["-i", "-", "--labels", "missing.jsonl"], "no such file"),
+        ],
+    )
+    def test_usage_errors(self, args: list[str], message: str) -> None:
+        code, _, err = run("audit", *args, stdin=b"")
+        assert code == EXIT_USAGE
+        assert message in err
+
+
+class TestDemo:
+    def test_demo(self, dataset: Path, tmp_path: Path) -> None:
+        code, stdout, _ = run(
+            "demo",
+            "--data",
+            str(dataset),
+            "--policies",
+            str(POLICIES),
+            "--out",
+            str(tmp_path / "out"),
+            "--workers",
+            "1",
+        )
+        assert code == EXIT_OK
+        assert "accuracy vs labels (40 labelled calls" in stdout
+        assert (tmp_path / "out" / "summary.json").is_file()
+
+
+def test_python_dash_m_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["voice-audit", "--help"])
+    with pytest.raises(SystemExit) as caught:
+        runpy.run_module("voice_audit", run_name="__main__")
+    assert caught.value.code == EXIT_OK
