@@ -4,8 +4,10 @@ import sys
 from pathlib import Path
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
+from voice_audit import cli
 from voice_audit.cli import EXIT_OK, EXIT_USAGE, EXIT_VIOLATIONS, app
 from voice_audit.models import AuditResult
 from voice_audit.policies import load_policies, policy_digest
@@ -220,6 +222,76 @@ class TestCompare:
         code, _, err = run("compare", str(bad), str(tmp_path / "missing.json"))
         assert code == EXIT_USAGE
         assert "summary.json" in err
+
+
+class TestUnwritableOutput:
+    """Output problems are a clean usage error (exit 2), never a traceback."""
+
+    @staticmethod
+    def blocker(tmp_path: Path) -> Path:
+        """A regular file standing where a directory is needed."""
+        path = tmp_path / "blocker"
+        path.write_text("", encoding="utf-8")
+        return path / "sub"
+
+    def test_audit_output_dir_not_creatable(
+        self, dataset: Path, tmp_path: Path
+    ) -> None:
+        target = self.blocker(tmp_path)
+        args = ["audit", "-i", str(dataset), "--policies", str(POLICIES)]
+        code, _, err = run(*args, "--out", str(target), "--workers", "1")
+        assert code == EXIT_USAGE
+        assert err.startswith("error: cannot write")
+        assert "results.jsonl" in err
+        assert "--user" not in err  # not a permission problem: no Docker hint
+        assert not (tmp_path / "blocker").is_dir()
+
+    def test_permission_denied_gives_docker_hint(
+        self, dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def denied(*_: object, **__: object) -> None:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(Path, "mkdir", denied)
+        args = ["audit", "-i", str(dataset), "--policies", str(POLICIES)]
+        code, _, err = run(*args, "--out", str(tmp_path / "o"), "--workers", "1")
+        assert code == EXIT_USAGE
+        assert "Permission denied" in err
+        assert '--user "$(id -u):$(id -g)"' in err
+        assert "Traceback" not in err
+
+    def test_summary_write_failure(
+        self, dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def full(*_: object, **__: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(Path, "write_text", full)
+        args = ["audit", "-i", str(dataset), "--policies", str(POLICIES)]
+        code, _, err = run(*args, "--out", str(tmp_path / "o"), "--workers", "1")
+        assert code == EXIT_USAGE
+        assert "summary.json: No space left on device" in err
+
+    def test_generate(self, tmp_path: Path) -> None:
+        target = self.blocker(tmp_path)
+        code, _, err = run("generate", "--count", "2", "--out", str(target))
+        assert code == EXIT_USAGE
+        assert err.startswith("error: cannot write")
+
+    def test_compile(self, tmp_path: Path) -> None:
+        script = tmp_path / "s.yaml"
+        script.write_text(TestCompile.SCRIPT, encoding="utf-8")
+        target = self.blocker(tmp_path) / "c.jsonl"
+        args = ["compile", "-s", str(script), "--policies", str(POLICIES)]
+        args += ["--calls-out", str(target), "--labels-out", str(tmp_path / "l")]
+        code, _, err = run(*args)
+        assert code == EXIT_USAGE
+        assert "c.jsonl" in err
+
+    def test_message_without_strerror(self) -> None:
+        with pytest.raises(typer.Exit) as caught:
+            raise cli._cannot_write(Path("x"), OSError("disk gone"))
+        assert caught.value.exit_code == EXIT_USAGE
 
 
 def test_schema_command() -> None:

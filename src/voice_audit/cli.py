@@ -81,6 +81,29 @@ def _fail(message: str) -> typer.Exit:
     return typer.Exit(code=EXIT_USAGE)
 
 
+#: Shown when the output directory exists but belongs to another user, the
+#: common case being Docker on Linux: the image's user is uid 1000.
+PERMISSION_HINT: Final = (
+    "make it writable by the user running voice-audit; with Docker on Linux, "
+    'run the container as yourself: docker run --user "$(id -u):$(id -g)" ...'
+)
+
+
+def _cannot_write(target: Path, exc: OSError) -> typer.Exit:
+    """A one-line usage error for an unwritable output, instead of a traceback."""
+    reason = exc.strerror or str(exc)
+    hint = f"; {PERMISSION_HINT}" if isinstance(exc, PermissionError) else ""
+    return _fail(f"cannot write {target}: {reason}{hint}")
+
+
+def _write_text(target: Path, text: str) -> None:
+    """Write a whole output file, or exit 2 with a clear message."""
+    try:
+        target.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise _cannot_write(target, exc) from exc
+
+
 @app.command("generate")
 def generate_command(
     count: Annotated[int, typer.Option(min=0, help="Number of calls.")] = 5_000,
@@ -96,14 +119,19 @@ def generate_command(
         write_jsonl_stream(stdout, (call for call, _ in pairs), flush=True)
         return
     directory = Path(out)
-    directory.mkdir(parents=True, exist_ok=True)
-    with (
-        (directory / CALLS_FILE).open("w", encoding="utf-8", newline="\n") as calls,
-        (directory / LABELS_FILE).open("w", encoding="utf-8", newline="\n") as labels,
-    ):
-        for call, truth in pairs:
-            write_jsonl_stream(calls, [call])
-            write_jsonl_stream(labels, [truth])
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with (
+            (directory / CALLS_FILE).open("w", encoding="utf-8", newline="\n") as calls,
+            (directory / LABELS_FILE).open(
+                "w", encoding="utf-8", newline="\n"
+            ) as labels,
+        ):
+            for call, truth in pairs:
+                write_jsonl_stream(calls, [call])
+                write_jsonl_stream(labels, [truth])
+    except OSError as exc:
+        raise _cannot_write(directory, exc) from exc
     typer.echo(f"wrote {count} calls and labels to {directory}", err=True)
 
 
@@ -135,8 +163,14 @@ def compile_command(
         pairs = compile_scripts(scripts, known, tuple(tag or ()))
     except ScriptError as exc:
         raise _fail(str(exc)) from exc
-    write_jsonl(calls_out, (call for call, _ in pairs))
-    write_jsonl(labels_out, (truth for _, truth in pairs))
+    for target, records in (
+        (calls_out, [call for call, _ in pairs]),
+        (labels_out, [truth for _, truth in pairs]),
+    ):
+        try:
+            write_jsonl(target, records)
+        except OSError as exc:
+            raise _cannot_write(target, exc) from exc
     typer.echo(f"compiled {len(pairs)} calls from {scripts}", err=True)
 
 
@@ -195,11 +229,14 @@ def run_audit(  # noqa: PLR0913 - mirrors the CLI options one to one
         if out == STDIO:
             sink = typer.get_text_stream("stdout")
         else:
-            out_dir = Path(out)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            sink = stack.enter_context(
-                (out_dir / RESULTS_FILE).open("w", encoding="utf-8", newline="\n")
-            )
+            results_path = Path(out) / RESULTS_FILE
+            try:  # fail before auditing anything, not after
+                results_path.parent.mkdir(parents=True, exist_ok=True)
+                sink = stack.enter_context(
+                    results_path.open("w", encoding="utf-8", newline="\n")
+                )
+            except OSError as exc:
+                raise _cannot_write(results_path, exc) from exc
         for outcome in audit_stream(
             records, policies, workers=worker_count, chunksize=chunksize
         ):
@@ -212,12 +249,12 @@ def run_audit(  # noqa: PLR0913 - mirrors the CLI options one to one
         policy_digest=policy_digest(policies),
     )
     if out != STDIO:
-        (Path(out) / SUMMARY_FILE).write_text(
-            summary.model_dump_json(indent=2), encoding="utf-8"
-        )
-        (Path(out) / REPORT_FILE).write_text(
-            render_html(summary, severities), encoding="utf-8"
-        )
+        outputs = {
+            Path(out) / SUMMARY_FILE: summary.model_dump_json(indent=2),
+            Path(out) / REPORT_FILE: render_html(summary, severities),
+        }
+        for target, text in outputs.items():
+            _write_text(target, text)
     typer.echo(render_text(summary), err=out == STDIO)
     if summary.calls_audited == 0 and summary.record_errors > 0:
         # Every record was rejected: almost certainly the wrong input format.

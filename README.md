@@ -29,13 +29,21 @@ fleet of about **100,000 calls/day**. A full day of 100,000 calls is audited in
 make run
 ```
 
-or, without `make` (e.g. in Windows PowerShell):
+or, without `make`:
 
 ```sh
+# Linux / macOS
 docker build -t voice-audit .
-mkdir -p out          # PowerShell: New-Item -ItemType Directory -Force out
-docker run --rm -v "$(pwd)/out:/app/out" voice-audit
+mkdir -p out
+docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/out:/app/out" voice-audit
+
+# Windows PowerShell (Docker Desktop maps file ownership itself)
+docker build -t voice-audit .
+New-Item -ItemType Directory -Force out
+docker run --rm -v "${PWD}/out:/app/out" voice-audit
 ```
+
+`--user` runs the container as you. Without it, the container would run as its own non-root user (uid 1000). On a Linux host where your uid differs, that user couldn't write to `out/`. The outputs also end up owned by you. CI runs exactly this invocation as a non-1000 user.
 
 This builds a pinned, non-root image and runs `voice-audit demo`. The demo
 audits the 5,000 committed sample calls in `data/sample/` and scores them
@@ -47,15 +55,15 @@ against their ground-truth labels. It prints a report and writes:
 | `out/summary.json` | Counts, per-policy precision/recall/F1, per-scenario slices, latency percentiles, peak memory, environment, tool version and policy digest |
 | `out/report.html` | A self-contained HTML report: key figures, per-policy and per-tag tables, latency, example violations (masked), audit trail. No scripts, no external assets |
 
-**Measured** on a laptop (8 logical CPUs, Docker Desktop on WSL2), from a
-cleared build cache:
+**Measured** timings, all from a cleared build cache:
 
-| Phase | Time |
-|-------|------|
-| `docker build`, cold (dominated by pulling the two base images, about 63 MB) | 170 s on a slow link; 40 s on a faster one |
-| `uv sync` inside the build (from `uv.lock`) | 14 s of the above |
-| Audit of 5,000 calls, 4 workers | about 1 s |
-| **Total** | **174 s worst case** (under the 3-minute limit); 44 s typical |
+| Run | Total | Notes |
+|-----|------:|-------|
+| **Typical** (laptop, Docker Desktop/WSL2, normal home connection) | **44 s** | 40 s build, about 1 s audit |
+| GitHub Actions runner (CI, cold) | 32 s | whole Docker job: build, demo, checks, bench smoke |
+| Worst case seen (same laptop, very slow connection) | 174 s | 170 s build |
+
+**Why the worst case is slower:** almost all build time is pulling the two pinned base images (about 63 MB). That time depends only on bandwidth. Installing dependencies from `uv.lock` takes about 14 s and the audit itself about 1 s. Neither depends on the network.
 
 ---
 
@@ -208,14 +216,17 @@ voice-audit compare out/a/summary.json out/b/summary.json
 voice-audit schema
 
 # Your own data in the container
-docker run --rm -v "$(pwd)/mydata:/data" -v "$(pwd)/out:/app/out" voice-audit \
+docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/mydata:/data" -v "$(pwd)/out:/app/out" voice-audit \
   audit --input /data/calls.jsonl --out /app/out
 ```
 
 **Exit codes:**
 - `0`: success.
 - `1`: the `--fail-on` threshold was breached.
-- `2`: unusable input (a missing file, an invalid policy file or labels, or no line could be read as a call). In that last case it suggests `voice-audit schema`.
+- `2`: unusable input or output.
+  - A missing file, an invalid policy file or labels.
+  - No line could be read as a call; it suggests `voice-audit schema`.
+  - An output that can't be written. For a permission error it suggests `docker run --user "$(id -u):$(id -g)"`.
 
 A single malformed **call** line does not abort the run: it is counted, sampled in the report and skipped.
 
@@ -242,7 +253,7 @@ or `make test` and `make lint`.
 
 **CI:** `.github/workflows/ci.yml` runs on every push and pull request. It runs lint, format, mypy and the tests, then builds the image, runs the demo, smoke-tests the benchmark script and uploads `report.html` as an artifact. All actions are pinned to commit SHAs, and the token is read-only.
 
-**Tests:** 361 tests at 100% line and branch coverage.
+**Tests:** 367 tests at 100% line and branch coverage.
 - `tests/unit/` has a test file per module, covering edge cases: empty calls, Unicode tricks, checksum boundaries, bad YAML, malformed JSON lines and HTML escaping of hostile call IDs. It also checks that the committed datasets match their YAML sources.
 - `tests/invariants/` holds the Hypothesis property tests over arbitrary calls:
   - **Totality:** the engine never raises.

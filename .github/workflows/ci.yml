@@ -62,13 +62,14 @@ jobs:
       - name: Build image
         run: docker build -t voice-audit .
 
-      # The container runs as uid 1000; the runner's uid may differ, so the
-      # bind-mounted output directory must be writable by any user.
+      # Same invocation as `make run`: the container runs as the host user.
+      # The runner's uid is not the image's 1000, so this step is the
+      # regression test for "output directory not writable" on Linux hosts.
       - name: Prepare output directory
-        run: mkdir -p out && chmod 777 out
+        run: mkdir -p out
 
-      - name: One-command demo run
-        run: docker run --rm -v "$PWD/out:/app/out" voice-audit
+      - name: One-command demo run (as the host user, like make run)
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/out:/app/out" voice-audit
 
       - name: Check outputs
         run: |
@@ -79,7 +80,7 @@ jobs:
 
       - name: Benchmark script smoke test (2,000 calls)
         run: >
-          docker run --rm -e BENCH_CALLS=2000
+          docker run --rm --user "$(id -u):$(id -g)" -e BENCH_CALLS=2000
           -v "$PWD/out:/app/out" -v "$PWD/scripts:/app/scripts:ro"
           --entrypoint sh voice-audit /app/scripts/bench.sh
 
