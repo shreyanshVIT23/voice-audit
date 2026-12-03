@@ -144,6 +144,12 @@ class TestCompile:
             "data/holdout/labels/claude.jsonl",
             ("author:claude",),
         ),
+        (
+            "data/holdout/src/user.yaml",
+            "data/holdout/calls/user.jsonl",
+            "data/holdout/labels/user.jsonl",
+            ("author:user",),
+        ),
         ("data/dev/src/dev.yaml", "data/dev/calls.jsonl", "data/dev/labels.jsonl", ()),
     ],
 )
