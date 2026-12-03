@@ -2,7 +2,7 @@
 **Candidate Name:** Shreyansh Pande
 **Institution & Roll Identifier:** VIT Bhopal University | 23BCE10701
 **GitHub Repository Link:** https://github.com/shreyanshVIT23/yubi-challenge-voice-audit
-**Target Commit Hash:** [FILL AT FREEZE]
+**Target Commit Hash:** 92263ab8f7c5ec974bcdb4ab193de07538bb0055
 
 ## 1. Problem Definition
 Continuously audit voice-agent transcripts (100k calls/day) against compliance and safety policies: disclosure, consent, calling hours, DNC, opt-outs, PII leakage, credential requests, mis-selling, abuse, distress escalation, handoff and prompt injection. Verdicts must be explainable, PII-safe, adversarially robust and fast.
