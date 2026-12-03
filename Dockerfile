@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Multi-stage build following https://docs.astral.sh/uv/guides/integration/docker/
 #
 # Base images are pinned by tag AND digest for reproducible builds.
