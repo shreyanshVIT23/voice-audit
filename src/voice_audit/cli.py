@@ -1,4 +1,4 @@
-"""Command-line interface: ``voice-audit generate | audit | demo``.
+"""Command-line interface: ``voice-audit generate | compile | audit | demo``.
 
 Exit codes: 0 success, 1 a violation at or above ``--fail-on`` was found,
 2 unusable input (bad path, invalid policy file, invalid labels).
@@ -21,6 +21,7 @@ from voice_audit.ingest import (
     read_call_stream,
     read_calls,
     read_ground_truth,
+    write_jsonl,
     write_jsonl_stream,
 )
 from voice_audit.metrics import RunCollector, RunSummary
@@ -34,6 +35,7 @@ from voice_audit.runner import (
     default_workers,
     describe_environment,
 )
+from voice_audit.transcripts import ScriptError, compile_scripts
 
 EXIT_OK: Final = 0
 EXIT_VIOLATIONS: Final = 1
@@ -101,6 +103,32 @@ def _load_policies(path: Path) -> PolicySet:
         return load_policies(path)
     except PolicyLoadError as exc:
         raise _fail(str(exc)) from exc
+
+
+@app.command("compile")
+def compile_command(
+    scripts: Annotated[
+        Path, typer.Option("--scripts", "-s", help="Script .yaml file or directory.")
+    ],
+    calls_out: Annotated[Path, typer.Option(help="Where to write calls .jsonl.")],
+    labels_out: Annotated[Path, typer.Option(help="Where to write labels .jsonl.")],
+    policies: Annotated[
+        Path, typer.Option(help="Policy pack used to validate expect ids.")
+    ] = DEFAULT_POLICIES,
+    tag: Annotated[
+        list[str] | None, typer.Option(help="Extra tag added to every label.")
+    ] = None,
+) -> None:
+    """Compile hand-written YAML call scripts into calls + labels JSONL."""
+    policy_set = _load_policies(policies)
+    known = frozenset(policy.id for policy in policy_set.policies)
+    try:
+        pairs = compile_scripts(scripts, known, tuple(tag or ()))
+    except ScriptError as exc:
+        raise _fail(str(exc)) from exc
+    write_jsonl(calls_out, (call for call, _ in pairs))
+    write_jsonl(labels_out, (truth for _, truth in pairs))
+    typer.echo(f"compiled {len(pairs)} calls from {scripts}", err=True)
 
 
 def _load_labels(path: Path | None) -> dict[str, GroundTruth] | None:

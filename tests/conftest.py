@@ -67,6 +67,12 @@ def default_policies() -> PolicySet:
 
 
 @pytest.fixture(scope="session")
+def default_policy_ids(default_policies: PolicySet) -> frozenset[str]:
+    """Ids of the shipped policies."""
+    return frozenset(policy.id for policy in default_policies.policies)
+
+
+@pytest.fixture(scope="session")
 def engine(default_policies: PolicySet) -> AuditEngine:
     """An engine loaded with the default policy pack."""
     return AuditEngine(default_policies)

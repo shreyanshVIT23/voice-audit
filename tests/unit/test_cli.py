@@ -123,6 +123,40 @@ class TestAudit:
         assert message in err
 
 
+class TestCompile:
+    SCRIPT = (
+        "version: 1\ncalls:\n  - id: s1\n    expect: [pii_disclosure]\n"
+        "    turns:\n      - agent: 'Your number is 98765 43210.'\n"
+    )
+
+    def test_compiles_calls_and_labels(self, tmp_path: Path) -> None:
+        script = tmp_path / "s.yaml"
+        script.write_text(self.SCRIPT, encoding="utf-8")
+        calls, labels = tmp_path / "c.jsonl", tmp_path / "l.jsonl"
+        args = ["compile", "-s", str(script), "--policies", str(POLICIES)]
+        args += ["--calls-out", str(calls), "--labels-out", str(labels)]
+        code, _, err = run(*args, "--tag", "author:t", "--tag", "x")
+        assert code == EXIT_OK, err
+        assert "compiled 1 calls" in err
+        label = json.loads(labels.read_text(encoding="utf-8"))
+        assert label["tags"] == ["author:t", "x"]
+        assert json.loads(calls.read_text(encoding="utf-8"))["call_id"] == "s1"
+
+    def test_invalid_script_is_usage_error(self, tmp_path: Path) -> None:
+        script = tmp_path / "s.yaml"
+        script.write_text(self.SCRIPT.replace("pii_disclosure", "nope"), "utf-8")
+        args = ["compile", "-s", str(script), "--policies", str(POLICIES)]
+        args += [
+            "--calls-out",
+            str(tmp_path / "c"),
+            "--labels-out",
+            str(tmp_path / "l"),
+        ]
+        code, _, err = run(*args)
+        assert code == EXIT_USAGE
+        assert "unknown policy id" in err
+
+
 class TestDemo:
     def test_demo(self, dataset: Path, tmp_path: Path) -> None:
         code, stdout, _ = run(
